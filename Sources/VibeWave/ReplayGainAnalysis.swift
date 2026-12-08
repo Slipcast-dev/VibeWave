@@ -38,6 +38,14 @@ final class ReplayGainStore {
         }
     }
 
+    /// Быстрый просмотр кэша в памяти без синхронных системных вызовов на главном потоке.
+    func cachedValues(for track: Track) -> ReplayGainValues? {
+        guard let entry = entries[track.url.standardizedFileURL.path], entry.values.isValid else { return nil }
+        return entry.values
+    }
+
+    func snapshot() -> [String: Entry] { entries }
+
     func values(for track: Track) -> ReplayGainValues? {
         entry(for: track)?.values
     }
@@ -154,38 +162,81 @@ extension PlayerModel {
 
     func writeAnalyzedGain(_ tracks: [Track]) {
         guard gainJob == nil, !writingTags else { return }
-        var edits: [(Track, AudioTagEdit)] = []
-        var stamps: [UUID: ReplayGainStore.Stamp] = [:]
-        for track in tracks {
-            guard AudioFormat(url: track.url)?.writesTags == true,
-                  let entry = gainStore.entry(for: track), !entry.values.isEmpty else { continue }
-            var edit = AudioTagEdit()
-            edit.replayGain = entry.values
-            edits.append((track, edit))
-            stamps[track.id] = entry.stamp
-        }
         let russian = LanguageSettings.shared.language == .ru
-        guard !edits.isEmpty else {
-            gainReport = russian ? "В разделе нет актуальных результатов для MP3 или FLAC." :
-                "There are no current MP3 or FLAC results in this view."
-            return
-        }
+        let cachedEntries = gainStore.snapshot()
+        let candidates = tracks.filter { AudioFormat(url: $0.url)?.writesTags == true }
         let job = ImportJob()
         gainJob = job
         gainReport = nil
-        gainProgress = (0, edits.count)
-        writeTagEdits(edits, job: job, validate: { [stamps] track, url in
-            guard try ReplayGainStore.Stamp(url) == stamps[track.id] else {
-                throw AudioMetadataFile.Failure.changedDuringWrite
+        gainProgress = (0, candidates.count)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var edits: [(Track, AudioTagEdit)] = []
+            var stamps: [UUID: ReplayGainStore.Stamp] = [:]
+            var valuesByPath: [String: ReplayGainValues] = [:]
+            for track in candidates {
+                guard !job.isCancelled else { break }
+                let path = track.url.standardizedFileURL.path
+                guard let entry = cachedEntries[path], entry.values.isValid, !entry.values.isEmpty else { continue }
+                let valid = (try? TrackTagAccess.withURL(track) { url in
+                    try ReplayGainStore.Stamp(url) == entry.stamp
+                }) == true
+                guard valid else { continue }
+                var edit = AudioTagEdit()
+                edit.replayGain = entry.values
+                edits.append((track, edit))
+                stamps[track.id] = entry.stamp
+                valuesByPath[path] = entry.values
             }
-        }, progress: { [weak self] count in
-            self?.gainProgress = (count, edits.count)
-        }, completion: { [weak self] issues, count in
-            let summary = russian ? "Записано в файлы: \(count) из \(edits.count)." :
-                "Updated \(count) of \(edits.count) files."
-            self?.gainReport = ([summary] + issues.prefix(5)).joined(separator: "\n")
-            self?.gainProgress = nil
-            self?.gainJob = nil
-        })
+            let finalEdits = edits
+            let finalStamps = stamps
+            let finalValues = valuesByPath
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.gainJob === job else { return }
+                guard !job.isCancelled else {
+                    self.gainReport = russian ? "Запись отменена." : "Write cancelled."
+                    self.gainProgress = nil
+                    self.gainJob = nil
+                    return
+                }
+                guard !finalEdits.isEmpty else {
+                    self.gainReport = russian ? "В разделе нет актуальных результатов для MP3 или FLAC." :
+                        "There are no current MP3 or FLAC results in this view."
+                    self.gainProgress = nil
+                    self.gainJob = nil
+                    return
+                }
+                self.gainProgress = (0, finalEdits.count)
+                self.writeTagEdits(finalEdits, job: job, validate: { [finalStamps] track, url in
+                    guard try ReplayGainStore.Stamp(url) == finalStamps[track.id] else {
+                        throw AudioMetadataFile.Failure.changedDuringWrite
+                    }
+                }, progress: { [weak self] count in
+                    self?.gainProgress = (count, finalEdits.count)
+                }, completion: { [weak self] issues, count in
+                    guard let self = self else { return }
+                    // Обновляем метки времени/размера в кэше после записи тегов в файлы.
+                    DispatchQueue.global(qos: .utility).async { [weak self] in
+                        var refreshed: [String: ReplayGainStore.Entry] = [:]
+                        for (track, _) in finalEdits {
+                            let path = track.url.standardizedFileURL.path
+                            if let values = finalValues[path],
+                               let stamp = try? TrackTagAccess.withURL(track, { try ReplayGainStore.Stamp($0) }) {
+                                refreshed[path] = ReplayGainStore.Entry(stamp: stamp, values: values)
+                            }
+                        }
+                        let updates = refreshed
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self = self else { return }
+                            if !updates.isEmpty { try? self.gainStore.merge(updates) }
+                            let summary = russian ? "Записано в файлы: \(count) из \(finalEdits.count)." :
+                                "Updated \(count) of \(finalEdits.count) files."
+                            self.gainReport = ([summary] + issues.prefix(5)).joined(separator: "\n")
+                            self.gainProgress = nil
+                            self.gainJob = nil
+                        }
+                    }
+                })
+            }
+        }
     }
 }

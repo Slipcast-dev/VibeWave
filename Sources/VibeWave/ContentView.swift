@@ -12,6 +12,7 @@ struct ContentView: View {
     @State private var name = ""
     @State private var renameID: UUID?
     @State private var dropTargeted = false
+    @FocusState private var nameFieldFocused: Bool
     @AppStorage("classic.showLibrary") private var showLibrary = false
     @ObservedObject private var languages = LanguageSettings.shared
     private let theme = PlayerTheme.retro
@@ -39,22 +40,22 @@ struct ContentView: View {
         .buttonStyle(RetroButtonStyle(theme: theme))
         .preferredColorScheme(.light)
         .sheet(isPresented: $naming) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(renameID == nil ? s.newPlaylist : s.playlistName).fontWeight(.bold)
-                TextField(s.namePlaceholder, text: $name)
-                    .textFieldStyle(.plain).padding(7).background(theme.background)
-                    .retroBevel(theme, sunken: true)
-                    .onSubmit { commitName() }
-                HStack {
-                    Spacer()
-                    Button(s.cancel) { naming = false }.keyboardShortcut(.cancelAction)
-                    Button(s.save) { commitName() }.keyboardShortcut(.defaultAction)
-                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            RetroDialog(title: renameID == nil ? s.newPlaylist : s.playlistName) {
+                VStack(alignment: .leading, spacing: 14) {
+                    TextField(s.namePlaceholder, text: $name)
+                        .focused($nameFieldFocused)
+                        .onSubmit { commitName() }
+                    HStack {
+                        Spacer()
+                        Button(s.cancel) { naming = false }.keyboardShortcut(.cancelAction)
+                        Button(s.save) { commitName() }.keyboardShortcut(.defaultAction)
+                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                 }
+                .padding(16)
             }
-            .font(.custom("Arial", size: 12)).padding(20).frame(width: 330)
-            .background(theme.panel).foregroundColor(theme.foreground)
-            .buttonStyle(RetroButtonStyle(theme: theme)).retroBevel(theme)
+            .frame(width: 330)
+            .onAppear { nameFieldFocused = true }
         }
         .sheet(item: $queryEditor) { QueryEditorView(model: model, request: $0) }
         .sheet(item: $model.tagEditorRequest) { request in
@@ -169,7 +170,8 @@ struct ContentView: View {
                     Button { model.cancelImport() } label: { Text(s.cancel) }
                         .help(s.cancelImportHelp)
                 } else {
-                    Text("\(model.displayedTracks.count) · \(timeLabel(model.displayedTracks.reduce(0) { $0 + $1.duration }))")
+                    let displayed = model.displayedTracks
+                    Text("\(displayed.count) · \(timeLabel(displayed.reduce(0) { $0 + $1.duration }))")
                         .font(.custom("Arial", size: 12)).lineLimit(1)
                         .padding(.horizontal, 6).frame(height: 24)
                         .background(theme.background).retroBevel(theme, sunken: true)
@@ -216,7 +218,7 @@ struct ContentView: View {
                 .separator,
                 .action(s.allMusic, checked: model.isLibrarySelected) { model.selectedID = nil }
             ]
-            if !model.playlists.isEmpty || !model.folders.isEmpty { items.append(.separator) }
+            if !model.playlists.isEmpty || !model.folders.isEmpty || !model.smartPlaylists.isEmpty { items.append(.separator) }
             items += model.playlists.map { playlist in
                 .action(playlist.name, checked: model.selectedID == playlist.id) { model.selectedID = playlist.id }
             }
@@ -263,6 +265,7 @@ struct WindowSizer: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
+        guard context.coordinator.last != wide else { return }
         DispatchQueue.main.async {
             guard let window = view.window else { return }
             window.contentMinSize = NSSize(width: wide ? 660 : 480, height: 460)

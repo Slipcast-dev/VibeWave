@@ -114,8 +114,9 @@ struct UpdateSigner {
             print(try UpdateSignature.sign(try Data(contentsOf: URL(fileURLWithPath: path)), privateKey: readKey()))
         case "manifest":
             let values = Array(arguments.dropFirst())
-            guard values.count >= 3, let url = URL(string: values[2]) else {
-                fail("Использование: update-signer manifest <zip> <версия> <url> [заметки ru] [заметки en]")
+            guard values.count >= 3, AppVersion(values[1]) != nil, let url = URL(string: values[2]),
+                  url.scheme?.lowercased() == "https", !(url.host?.isEmpty ?? true) else {
+                fail("Использование: update-signer manifest <zip> <версия> <https-url> [заметки ru] [заметки en]")
             }
             let key = readKey()
             let archive = try Data(contentsOf: URL(fileURLWithPath: values[0]))

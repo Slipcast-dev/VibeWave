@@ -142,6 +142,7 @@ private struct UserEqualizerPresetsPanel: View {
     @State private var removing: UserEqualizerPreset?
     @State private var busy = false
     @State private var failure: UserEqualizerPresetError?
+    @FocusState private var nameFocused: Bool
 
     private enum NameEdit { case create, rename(UUID) }
 
@@ -183,13 +184,16 @@ private struct UserEqualizerPresetsPanel: View {
 
             if let editing = editing {
                 HStack {
-                    TextField(labels.name, text: $name).onSubmit { saveName(editing) }
+                    TextField(labels.name, text: $name)
+                        .focused($nameFocused)
+                        .onSubmit { saveName(editing) }
                     Button(labels.save) { saveName(editing) }
                     Button(labels.cancel) {
                         self.editing = nil
                         failure = nil
                     }
                 }
+                .onAppear { nameFocused = true }
             }
 
             if let removing = removing {

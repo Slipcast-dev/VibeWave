@@ -70,6 +70,10 @@ final class VibeWaveAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVali
     }
 
     func windowWillClose(_ notification: Notification) {
+        if notification.object as? NSWindow === settingsWindow?.window {
+            settingsWindow = nil
+            return
+        }
         guard preferences.quitOnClose, notification.object as? NSWindow === playerWindow?.window else { return }
         DispatchQueue.main.async { NSApp.terminate(nil) }
     }
@@ -156,6 +160,7 @@ final class VibeWaveAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVali
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
             window.title = model.strings.settingsTitle
+            window.delegate = self
             window.center()
             settingsWindow = NSWindowController(window: window)
         }

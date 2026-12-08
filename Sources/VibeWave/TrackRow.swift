@@ -6,9 +6,12 @@ import VibeWaveCore
 /// sourceID — откуда трек (для действий), dropTargetID — куда падают перетаскивания.
 @MainActor
 struct TrackRow: View {
-    @ObservedObject var model: PlayerModel
+    let model: PlayerModel
     let track: Track
     let number: Int
+    let isCurrent: Bool
+    let isPlaying: Bool
+    let rating: Int
     let sourceID: UUID?
     var dropTargetID: UUID?
     var libraryReorder = false
@@ -19,17 +22,15 @@ struct TrackRow: View {
     @ObservedObject private var languages = LanguageSettings.shared
 
     var body: some View {
-        let isCurrent = model.current?.id == track.id
         // Не Button: на macOS кнопка забирает нажатие мыши, и перетаскивание не начинается.
         // Щелчок запускает трек, протяжка мышью — переносит строку.
         HStack(spacing: 6) {
             Group {
-                if isCurrent { Image(systemName: model.playing ? "speaker.wave.2.fill" : "pause.fill").font(.system(size: 9)) }
+                if isCurrent { Image(systemName: isPlaying ? "speaker.wave.2.fill" : "pause.fill").font(.system(size: 9)) }
                 else { Text("\(number).") }
             }.frame(minWidth: 22, alignment: .trailing)
             Text(track.title).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
-            let rating = model.listeningActivity.rating(for: track.url)
             if rating > 0 { Text("★ \(rating)").accessibilityLabel(languages.strings.ratingStars(rating)) }
             Text(timeLabel(track.duration)).monospacedDigit()
         }
@@ -41,6 +42,7 @@ struct TrackRow: View {
         .overlay(alignment: .top) {
             if targeted { Rectangle().fill(theme.accent).frame(height: 2).allowsHitTesting(false) }
         }
+        .focusable()
         .onTapGesture(perform: play)
         .help(languages.strings.trackHelp(track.title))
         .accessibilityElement(children: .combine)

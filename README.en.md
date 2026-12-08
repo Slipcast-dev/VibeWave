@@ -14,7 +14,7 @@
 
 A lightweight local audio player for **macOS 13+** for MP3, FLAC, WAV, Wave64, AIFF, AAC, MPEG-4 Audio, CAF, AU, and Ogg (Opus, Vorbis). Windows 95–style interface, 10-band equalizer, Russian and English, auto-update. No accounts and no third-party dependencies; the app connects to GitHub to check for and download updates.
 
-[Download v3.0.0](https://github.com/Slipcast-dev/VibeWave/releases/tag/v3.0.0) · [Full documentation (Russian)](DOCUMENTATION.md) · [Changelog (Russian)](CHANGELOG.md) · [Development handoff (Russian)](HANDOFF.md) · [CI](https://github.com/Slipcast-dev/VibeWave/actions)
+[Download v3.0.0](https://github.com/Slipcast-dev/VibeWave/releases/tag/v3.0.0) · [Full documentation (Russian)](DOCUMENTATION.md) · [Changelog (Russian)](CHANGELOG.md) · [CI](https://github.com/Slipcast-dev/VibeWave/actions)
 
 ## Features
 
@@ -67,8 +67,6 @@ Versions before 2.0 cannot update themselves: install 2.0 manually once, and fro
 - After “Update” the archive downloads in the background and is verified: the developer’s Ed25519 signature on both the update description and the archive, SHA-256, bundle identifier, version and code signature; the app is checked once more right before it is replaced. A forged update is never installed.
 - If nothing is playing, VibeWave replaces itself and restarts right away. If music is playing, it waits until playback stops; if you quit first, the new version is installed on quit.
 - Updating works when VibeWave lives in Applications or another folder on disk; it is off when the app runs straight from the disk image. If you cannot write to the app’s folder, macOS asks for an administrator password.
-
-The local stage 8 build is saved as `dist/VibeWave-Stage-8.app`. See the [handoff](HANDOFF.md) for acceptance results and hardware checks.
 
 ## Building from source
 

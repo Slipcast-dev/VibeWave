@@ -497,7 +497,14 @@ public struct Strings: Sendable {
         stop: "Стоп",
         nextTrack: { "Следующий: \($0)" },
         endOfQueue: "Конец очереди",
-        percent: { "\($0) процентов" },
+        percent: { value in
+            let mod100 = abs(value) % 100
+            let mod10 = abs(value) % 10
+            if (11...14).contains(mod100) { return "\(value) процентов" }
+            if mod10 == 1 { return "\(value) процент" }
+            if (2...4).contains(mod10) { return "\(value) процента" }
+            return "\(value) процентов"
+        },
         eqHelp: "Эквалайзер",
         eqTitle: "Эквалайзер",
         eqOn: "Вкл",
@@ -632,7 +639,7 @@ public struct Strings: Sendable {
         tagsSavedCount: { "Files saved: \($0)" },
         ratingStars: { "Rating: \($0) out of 5" },
         listeningThreshold: { "Count after \($0) sec" },
-        listeningDays: { "\($0) days" },
+        listeningDays: { $0 == 1 ? "1 day" : "\($0) days" },
         listenCount: { "Plays: \($0)" },
         tagFieldName: { field in
             switch field {

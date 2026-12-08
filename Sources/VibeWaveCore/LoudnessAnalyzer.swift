@@ -48,13 +48,18 @@ public enum LoudnessAnalyzer {
         var blockEnergies: [Double] = []
         var peak = 0.0
         var remainingFrames = file.length
+        var decodedFrames: AVAudioFramePosition = 0
         while remainingFrames > 0 {
             if isCancelled() { throw CancellationError() }
             // AVAudioFile на macOS 13 выбрасывает ошибку при чтении после EOF.
             let requested = min(remainingFrames, AVAudioFramePosition(hopFrames - framesInHop))
             try file.read(into: buffer, frameCount: AVAudioFrameCount(requested))
             let frameCount = Int(buffer.frameLength)
-            guard frameCount > 0 else { throw Failure.incompleteRead }
+            if frameCount == 0 {
+                if decodedFrames == 0 { throw Failure.incompleteRead }
+                break
+            }
+            decodedFrames += AVAudioFramePosition(frameCount)
             remainingFrames -= AVAudioFramePosition(frameCount)
             for channel in shelfStates.indices {
                 let samples = channels[channel]

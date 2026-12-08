@@ -44,7 +44,7 @@ else
         swiftc -O -parse-as-library -c -wmo -module-name VibeWaveCore \
             $core_sources -module-cache-path "$module_cache" \
             -target "$target" -o "$arch_dir/VibeWaveCore.o"
-        swiftc -O -parse-as-library -I "$arch_dir" -module-cache-path "$module_cache" \
+        swiftc -O -wmo -parse-as-library -I "$arch_dir" -module-cache-path "$module_cache" \
             -target "$target" \
             Sources/VibeWave/*.swift "$arch_dir/VibeWaveCore.o" -o "$arch_dir/VibeWave"
         binaries+=("$arch_dir/VibeWave")
@@ -71,6 +71,7 @@ case "${VIBEWAVE_UPDATES:-on}" in
         # Без адреса ленты и ключа Updater не создаётся, сеть не используется.
         /usr/libexec/PlistBuddy -c "Delete :VWUpdateFeedURL" "$app_dir/Contents/Info.plist"
         /usr/libexec/PlistBuddy -c "Delete :VWUpdatePublicKey" "$app_dir/Contents/Info.plist"
+        /usr/libexec/PlistBuddy -c "Delete :VWUpdatePublicKeys" "$app_dir/Contents/Info.plist" 2>/dev/null || true
         print 'Автообновление отключено в этой сборке.'
         ;;
     *) print -u2 "VIBEWAVE_UPDATES: ожидается on или off"; exit 1 ;;

@@ -35,7 +35,8 @@ extension PlayerModel {
                       autoplay: Bool = false) {
         guard !importing else { error = strings.errorImportBusy; return }
         let directories = urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-        let files = urls.filter { !directories.contains($0) }
+        let directorySet = Set(directories)
+        let files = urls.filter { !directorySet.contains($0) }
         let playlists = files.filter { PlaylistFileFormat(url: $0) != nil }
         let targetID = isFolder(playlistID) ? nil : playlistID
         if !playlists.isEmpty {
@@ -72,22 +73,36 @@ extension PlayerModel {
 
     func addFolders(_ urls: [URL]) {
         guard !importing else { error = strings.errorImportBusy; return }
-        let fresh = urls.filter { url in !folders.contains { $0.url.standardizedFileURL == url.standardizedFileURL } }
+        let existingFolders = Set(folders.map { $0.url.standardizedFileURL })
+        let fresh = urls.filter { !existingFolders.contains($0.standardizedFileURL) }
         guard !fresh.isEmpty else { error = strings.errorFolderAlreadyAdded; return }
         let job = beginJob(fresh.count == 1 ? .folder(fresh[0].lastPathComponent) : .folders(fresh.count))
         let strings = strings
         let unavailable = strings.errorFolderUnavailableShort
         let progress = progressHandler(for: job)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let scanned = try? fresh.map { url -> (MusicFolder?, [String]) in
-                let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
-                guard let scan = try MediaScanner.scanFolder(url, bookmark: nil, strings: strings, job: job, progress: progress) else {
-                    return (nil, [unavailable(url.lastPathComponent)])
+            let scanned: [(MusicFolder?, [String])]
+            do {
+                scanned = try fresh.map { url -> (MusicFolder?, [String]) in
+                    let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+                    guard let scan = try MediaScanner.scanFolder(url, bookmark: nil, strings: strings, job: job, progress: progress) else {
+                        return (nil, [unavailable(url.lastPathComponent)])
+                    }
+                    return (MusicFolder(url: url, bookmark: bookmark, tracks: scan.added.tracks), scan.added.failures)
                 }
-                return (MusicFolder(url: url, bookmark: bookmark, tracks: scan.added.tracks), scan.added.failures)
+            } catch is CancellationError {
+                DispatchQueue.main.async { [weak self] in _ = self?.finishJob(job) }
+                return
+            } catch {
+                let message = error.localizedDescription
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.finishJob(job) else { return }
+                    self.error = message
+                }
+                return
             }
             DispatchQueue.main.async { [weak self] in
-                guard let self = self, self.finishJob(job), let scanned = scanned else { return }
+                guard let self = self, self.finishJob(job) else { return }
                 let added = scanned.compactMap(\.0)
                 self.folders += added
                 if let first = added.first { self.selectedID = first.id }
@@ -105,7 +120,20 @@ extension PlayerModel {
         let strings = strings
         let progress = progressHandler(for: job)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let scan = try? MediaScanner.scanFolder(folder.url, bookmark: folder.bookmark, known: known, strings: strings, job: job, progress: progress)
+            let scan: MediaScanner.FolderScan?
+            do {
+                scan = try MediaScanner.scanFolder(folder.url, bookmark: folder.bookmark, known: known, strings: strings, job: job, progress: progress)
+            } catch is CancellationError {
+                DispatchQueue.main.async { [weak self] in _ = self?.finishJob(job) }
+                return
+            } catch {
+                let message = error.localizedDescription
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.finishJob(job) else { return }
+                    self.error = message
+                }
+                return
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.finishJob(job) else { return }
                 // Недоступная папка не очищается: список треков и их порядок сохраняются.
@@ -136,9 +164,22 @@ extension PlayerModel {
         let job = beginJob(.files)
         let progress = progressHandler(for: job)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let batch = try? MediaScanner.readTracks(urls, strings: strings, job: job, progress: progress)
+            let batch: MediaScanner.Batch
+            do {
+                batch = try MediaScanner.readTracks(urls, strings: strings, job: job, progress: progress)
+            } catch is CancellationError {
+                DispatchQueue.main.async { [weak self] in _ = self?.finishJob(job) }
+                return
+            } catch {
+                let message = error.localizedDescription
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.finishJob(job) else { return }
+                    self.error = message
+                }
+                return
+            }
             DispatchQueue.main.async { [weak self] in
-                guard let self = self, self.finishJob(job), let batch = batch else { return }
+                guard let self = self, self.finishJob(job) else { return }
                 self.apply(batch, into: targetID, before: destination, autoplay: autoplay)
             }
         }
@@ -170,29 +211,41 @@ extension PlayerModel {
             let batch = audioBatch
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.finishJob(job) else { return }
+                var audioApplied = true
                 if !batch.tracks.isEmpty || !batch.failures.isEmpty {
-                    self.apply(batch, into: targetID, before: destination, autoplay: autoplay)
+                    audioApplied = self.apply(batch, into: targetID, before: destination, autoplay: autoplay, reportFailures: false)
                 }
                 if let last = imported.playlists.last {
                     self.playlists += imported.playlists
                     self.selectedID = last.id
                     self.save()
                 }
-                self.report(failures: imported.failures + batch.failures)
+                if audioApplied {
+                    self.report(failures: imported.failures + batch.failures)
+                }
                 if !folders.isEmpty { self.addFolders(folders) }
             }
         }
     }
 
-    private func apply(_ batch: MediaScanner.Batch, into targetID: UUID?, before destination: UUID?, autoplay: Bool) {
+    @discardableResult
+    private func apply(_ batch: MediaScanner.Batch, into targetID: UUID?, before destination: UUID?,
+                       autoplay: Bool, reportFailures: Bool = true) -> Bool {
         guard var tracks = tracks(in: targetID) else {
             error = strings.errorPlaylistDeletedDuringImport
-            return
+            return false
         }
+        var existing = Set(tracks.map { $0.url.standardizedFileURL })
+        var toInsert: [Track] = []
+        toInsert.reserveCapacity(batch.tracks.count)
         for track in batch.tracks {
-            guard !tracks.contains(where: { $0.url.standardizedFileURL == track.url.standardizedFileURL }) else { continue }
+            if existing.insert(track.url.standardizedFileURL).inserted {
+                toInsert.append(track)
+            }
+        }
+        if !toInsert.isEmpty {
             let insertion = destination.flatMap { id in tracks.firstIndex { $0.id == id } } ?? tracks.endIndex
-            tracks.insert(track, at: insertion)
+            tracks.insert(contentsOf: toInsert, at: insertion)
         }
         replaceTracks(tracks, in: targetID)
         refreshPlaybackQueue()
@@ -201,7 +254,8 @@ extension PlayerModel {
            let first = tracks.first(where: { $0.url.standardizedFileURL == firstURL.standardizedFileURL }) {
             play(first, in: tracks, playlistID: targetID)
         }
-        report(failures: batch.failures)
+        if reportFailures { report(failures: batch.failures) }
+        return true
     }
 
     private func report(failures: [String]) {

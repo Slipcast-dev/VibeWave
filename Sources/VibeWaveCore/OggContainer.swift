@@ -32,8 +32,8 @@ struct OggPage {
     var beginsStream: Bool { flags & 2 != 0 }
     var endsStream: Bool { flags & 4 != 0 }
     var end: UInt64 { offset + UInt64(size) }
-    /// −1 означает, что на странице не завершается ни один пакет.
-    var hasGranule: Bool { granule != -1 }
+    /// −1 означает, что на странице не завершается ни один пакет; остальные отрицательные значения недопустимы.
+    var hasGranule: Bool { granule >= 0 }
 }
 
 /// Чтение файла с окном упреждающего чтения: страницы Ogg короткие,
@@ -44,6 +44,8 @@ final class OggFileReader {
     private var window = Data()
     private var windowStart: UInt64 = 0
     private static let windowSize = 256 * 1024
+    /// Защита от квадратичного CRC32-сканирования на намеренно плотных ложных «OggS».
+    private static let maximumProbeCandidates = 4096
 
     init(url: URL) throws {
         handle = try FileHandle(forReadingFrom: url)
@@ -90,9 +92,11 @@ final class OggFileReader {
         crc = OggCRC.update(crc, lacingData)
         crc = OggCRC.update(crc, body)
         guard UInt32(stored) == crc else { throw OggFailure.damaged }
+        let granule = Int64(bitPattern: UInt64(header.littleEndianInteger(at: 6, bytes: 8)))
+        guard granule >= -1 else { throw OggFailure.damaged }
         return OggPage(offset: offset, size: headerSize + bodySize, flags: header[header.startIndex + 5],
-                       granule: Int64(bitPattern: UInt64(header.littleEndianInteger(at: 6, bytes: 8))),
-                       serial: UInt32(header.littleEndianInteger(at: 14, bytes: 4)), lacing: lacing, body: body)
+                       granule: granule, serial: UInt32(header.littleEndianInteger(at: 14, bytes: 4)),
+                       lacing: lacing, body: body)
     }
 
     /// Первая корректная страница, начинающаяся не раньше `offset` и до `limit`.
@@ -100,6 +104,7 @@ final class OggFileReader {
     func nextValidPage(from offset: UInt64, limit: UInt64) throws -> OggPage? {
         var position = offset
         let end = min(limit, size)
+        var probes = 0
         while position < end {
             let chunk = try bytes(at: position, count: 64 * 1024)
             guard chunk.count >= 4 else { return nil }
@@ -108,6 +113,8 @@ final class OggFileReader {
                 if chunk[index] == 0x4F, chunk[index + 1] == 0x67, chunk[index + 2] == 0x67, chunk[index + 3] == 0x53 {
                     let candidate = position + UInt64(index - chunk.startIndex)
                     if candidate >= end { return nil }
+                    probes += 1
+                    if probes > Self.maximumProbeCandidates { throw OggFailure.damaged }
                     if let page = try? page(at: candidate) { return page }
                 }
                 index += 1
@@ -128,6 +135,7 @@ struct OggPacketCursor {
     }
 
     static let maximumPacket = 32 * 1024 * 1024
+    private static let trailingScanLimit: UInt64 = 1024 * 1024
 
     let serial: UInt32
     private(set) var offset: UInt64
@@ -135,6 +143,7 @@ struct OggPacketCursor {
     /// После перехода в середину потока первый продолженный фрагмент отбрасывается.
     private var skipContinuation: Bool
     private var ready: [Packet] = []
+    private var readyIndex = 0
     private(set) var finished = false
 
     init(serial: UInt32, offset: UInt64, resynchronized: Bool) {
@@ -144,14 +153,21 @@ struct OggPacketCursor {
     }
 
     mutating func next(_ reader: OggFileReader) throws -> Packet? {
-        while ready.isEmpty {
+        while readyIndex >= ready.count {
+            if !ready.isEmpty {
+                ready.removeAll(keepingCapacity: true)
+                readyIndex = 0
+            }
             guard !finished else { return nil }
             guard let page = try reader.page(at: offset) else {
                 // Конец файла без страницы EOS (обрезанная запись): играем то, что есть.
                 // Посторонние данные, за которыми снова идут страницы, — повреждение.
                 finished = true
-                if offset < reader.size, try reader.nextValidPage(from: offset + 1, limit: reader.size) != nil {
-                    throw OggFailure.damaged
+                if offset < reader.size {
+                    let scanEnd = min(reader.size, offset.saturatingAdd(1).saturatingAdd(Self.trailingScanLimit))
+                    if try reader.nextValidPage(from: offset + 1, limit: scanEnd) != nil {
+                        throw OggFailure.damaged
+                    }
                 }
                 return nil
             }
@@ -160,7 +176,9 @@ struct OggPacketCursor {
             try consume(page)
             if page.endsStream { finished = true }
         }
-        return ready.removeFirst()
+        let packet = ready[readyIndex]
+        readyIndex += 1
+        return packet
     }
 
     private mutating func consume(_ page: OggPage) throws {
@@ -179,6 +197,12 @@ struct OggPacketCursor {
         skipContinuation = false
         var current = discarding ? nil : partial
         partial = nil
+        if page.lacing.isEmpty {
+            if page.continued {
+                if discarding { skipContinuation = true } else { partial = current }
+            }
+            return
+        }
         var length = 0
         for value in page.lacing {
             length += Int(value)
@@ -189,6 +213,7 @@ struct OggPacketCursor {
             } else {
                 var packet = current ?? Data()
                 packet.append(piece)
+                guard packet.count <= Self.maximumPacket else { throw OggFailure.damaged }
                 completed.append(packet)
             }
             current = nil
@@ -229,7 +254,7 @@ struct OggStreamInfo {
     let dataOffset: UInt64
     let lastGranule: Int64
 
-    static func read(_ reader: OggFileReader) throws -> OggStreamInfo {
+    static func read(_ reader: OggFileReader, includeLastGranule: Bool = true) throws -> OggStreamInfo {
         // Начальные страницы BOS идут подряд. Ищем первый поток Opus/Vorbis.
         var offset: UInt64 = 0
         var chosen: (OggCodec, UInt32)?
@@ -250,34 +275,40 @@ struct OggStreamInfo {
         }
         let dataOffset = cursor.offset
         var channels = 0, rate = 0.0, preSkip: Int64 = 0, gain = 0
-        switch codec {
-        case .opus:
-            var head = TagByteReader(headers[0])
-            _ = try head.read(8)
-            let version = try head.integer(1)
-            channels = try head.integer(1)
-            preSkip = Int64(try head.integer(2, littleEndian: true))
-            _ = try head.integer(4, littleEndian: true)
-            let rawGain = try head.integer(2, littleEndian: true)
-            gain = rawGain >= 0x8000 ? rawGain - 0x10000 : rawGain
-            let family = try head.integer(1)
-            guard version & 0xF0 == 0, channels > 0 else { throw OggFailure.damaged }
-            guard family == 0 && channels <= 2 else { throw OggFailure.unsupportedStream }
-            guard headers[1].starts(with: Data("OpusTags".utf8)) else { throw OggFailure.damaged }
-            rate = 48_000
-        case .vorbis:
-            var head = TagByteReader(headers[0])
-            _ = try head.read(7)
-            let version = try head.integer(4, littleEndian: true)
-            channels = try head.integer(1)
-            rate = Double(try head.integer(4, littleEndian: true))
-            guard version == 0, channels > 0, rate > 0,
-                  headers[1].starts(with: Data([3] + Array("vorbis".utf8))),
-                  headers[2].starts(with: Data([5] + Array("vorbis".utf8))) else { throw OggFailure.damaged }
-            // Порядок каналов Vorbis для 3+ каналов отличается от Core Audio: пока только моно и стерео.
-            guard channels <= 2 else { throw OggFailure.unsupportedStream }
+        do {
+            switch codec {
+            case .opus:
+                var head = TagByteReader(headers[0])
+                _ = try head.read(8)
+                let version = try head.integer(1)
+                channels = try head.integer(1)
+                preSkip = Int64(try head.integer(2, littleEndian: true))
+                _ = try head.integer(4, littleEndian: true)
+                let rawGain = try head.integer(2, littleEndian: true)
+                gain = rawGain >= 0x8000 ? rawGain - 0x10000 : rawGain
+                let family = try head.integer(1)
+                guard version & 0xF0 == 0, channels > 0 else { throw OggFailure.damaged }
+                guard family == 0 && channels <= 2 else { throw OggFailure.unsupportedStream }
+                guard headers[1].starts(with: Data("OpusTags".utf8)) else { throw OggFailure.damaged }
+                rate = 48_000
+            case .vorbis:
+                var head = TagByteReader(headers[0])
+                _ = try head.read(7)
+                let version = try head.integer(4, littleEndian: true)
+                channels = try head.integer(1)
+                rate = Double(try head.integer(4, littleEndian: true))
+                guard version == 0, channels > 0, rate > 0,
+                      headers[1].starts(with: Data([3] + Array("vorbis".utf8))),
+                      headers[2].starts(with: Data([5] + Array("vorbis".utf8))) else { throw OggFailure.damaged }
+                // Порядок каналов Vorbis для 3+ каналов отличается от Core Audio: пока только моно и стерео.
+                guard channels <= 2 else { throw OggFailure.unsupportedStream }
+            }
+        } catch let failure as OggFailure {
+            throw failure
+        } catch {
+            throw OggFailure.damaged
         }
-        let last = try lastGranule(reader, serial: serial, after: dataOffset)
+        let last = includeLastGranule ? try lastGranule(reader, serial: serial, after: dataOffset) : 0
         return OggStreamInfo(codec: codec, serial: serial, channels: channels, sampleRate: rate, preSkip: preSkip,
                              outputGain: gain, headers: headers, dataOffset: dataOffset, lastGranule: last)
     }
@@ -340,5 +371,12 @@ extension Data {
         var value: UInt64 = 0
         for index in (0..<bytes).reversed() { value = value << 8 | UInt64(self[startIndex + position + index]) }
         return value
+    }
+}
+
+private extension UInt64 {
+    func saturatingAdd(_ other: UInt64) -> UInt64 {
+        let (result, overflow) = addingReportingOverflow(other)
+        return overflow ? .max : result
     }
 }

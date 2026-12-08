@@ -12,34 +12,42 @@ final class PersistenceQueue: Sendable {
     static let shared = PersistenceQueue()
 
     private struct Job: Sendable {
+        let sequence: UInt64
         let work: @Sendable () throws -> Void
         let onError: @Sendable (Error) -> Void
     }
 
+    private struct State: Sendable {
+        var nextSequence: UInt64 = 0
+        var jobs: [URL: Job] = [:]
+    }
+
     private let queue = DispatchQueue(label: "VibeWave.persistence", qos: .utility)
-    private let pending = OSAllocatedUnfairLock(initialState: [URL: Job]())
+    private let pending = OSAllocatedUnfairLock(initialState: State())
     private let delay: TimeInterval
 
     init(delay: TimeInterval = 0.5) { self.delay = delay }
 
     func write(_ url: URL, onError: @escaping @Sendable (Error) -> Void,
                _ work: @escaping @Sendable () throws -> Void) {
-        let alreadyQueued = pending.withLock { jobs in
-            defer { jobs[url] = Job(work: work, onError: onError) }
-            return jobs[url] != nil
+        let alreadyQueued = pending.withLock { state -> Bool in
+            let existed = state.jobs[url] != nil
+            state.nextSequence += 1
+            state.jobs[url] = Job(sequence: state.nextSequence, work: work, onError: onError)
+            return existed
         }
         guard !alreadyQueued else { return }
         queue.asyncAfter(deadline: .now() + delay) { [pending] in
-            guard let job = pending.withLock({ $0.removeValue(forKey: url) }) else { return }
+            guard let job = pending.withLock({ $0.jobs.removeValue(forKey: url) }) else { return }
             Self.run(job)
         }
     }
 
     func flush() {
         queue.sync {
-            let jobs = pending.withLock { jobs -> [Job] in
-                defer { jobs.removeAll() }
-                return Array(jobs.values)
+            let jobs = pending.withLock { state -> [Job] in
+                defer { state.jobs.removeAll() }
+                return state.jobs.values.sorted { $0.sequence < $1.sequence }
             }
             jobs.forEach(Self.run)
         }

@@ -73,9 +73,12 @@ public struct ReplayGainValues: Codable, Equatable, Sendable {
     }
 
     func tagValue(_ tag: Tag) -> String? {
-        guard let value = self[tag] else { return nil }
-        // Swift форматирует Double независимо от языка интерфейса и сохраняет
-        // точное значение при цикле записи и повторного чтения.
-        return String(value) + (tag.isGain ? " dB" : "")
+        guard let value = self[tag], value.isFinite else { return nil }
+        // Фиксированная десятичная запись без экспоненциальной формы («1e-05») совместима со всеми плеерами.
+        let formatted = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), value)
+            .replacingOccurrences(of: #"(\.\d*?[1-9])0+$"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"\.0+$"#, with: "", options: .regularExpression)
+        let normalized = formatted == "-0" ? "0" : formatted
+        return normalized + (tag.isGain ? " dB" : "")
     }
 }

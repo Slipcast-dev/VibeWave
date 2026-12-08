@@ -8,12 +8,18 @@ enum OggTag {
     static func read(_ url: URL, includeArtwork: Bool) throws -> AudioMetadata {
         let reader = try OggFileReader(url: url)
         let info: OggStreamInfo
-        do { info = try OggStreamInfo.read(reader) } catch { throw AudioMetadataFile.Failure.damaged }
+        do {
+            info = try OggStreamInfo.read(reader, includeLastGranule: false)
+        } catch OggFailure.unsupportedStream {
+            throw AudioMetadataFile.Failure.unsupportedLayout
+        } catch {
+            throw AudioMetadataFile.Failure.damaged
+        }
         let packet = info.headers[1]
         let prefix = info.codec == .opus ? 8 : 7
         guard packet.count >= prefix else { throw AudioMetadataFile.Failure.damaged }
         // У Vorbis после комментариев идёт бит кадрирования, у Opus могут следовать двоичные данные.
-        let comment = try VorbisComment(lenient: packet.dropFirst(prefix))
+        let comment = try VorbisComment(Data(packet.dropFirst(prefix)), allowTrailing: true)
         return metadata(comment, codec: info.codec, includeArtwork: includeArtwork)
     }
 
@@ -22,13 +28,15 @@ enum OggTag {
         var loudness = ReplayGainValues()
         var cover: AudioArtwork?
         var firstPicture: AudioArtwork?
+        let maxEncodedPicture = AudioArtwork.maximumSize * 4 / 3 + 4096
         for value in comment.values {
+            if !includeArtwork, VorbisComment.rawKey(value) == "METADATA_BLOCK_PICTURE" { continue }
             guard let (key, text) = VorbisComment.split(value) else { continue }
             if let field = VorbisComment.field(for: key), result.fields[field] == nil { result.fields[field] = text }
             result.replayGain.readTag(key, value: text)
             if codec == .opus { readR128(key, text, into: &loudness) }
             if includeArtwork, key == "METADATA_BLOCK_PICTURE", cover == nil,
-               text.utf8.count <= AudioArtwork.maximumSize * 4 / 3 + 4,
+               text.utf8.count <= maxEncodedPicture,
                let data = Data(base64Encoded: text, options: .ignoreUnknownCharacters),
                let (type, artwork) = try? FLACTag.picture(data) {
                 if type == 3 { cover = artwork } else if firstPicture == nil { firstPicture = artwork }
@@ -53,18 +61,5 @@ enum OggTag {
         guard values[tag] == nil, let raw = Int(text.trimmingCharacters(in: .whitespaces)),
               (-32768...32767).contains(raw) else { return }
         values[tag] = Double(raw) / 256 + 5
-    }
-}
-
-extension VorbisComment {
-    /// Разбор без требования закончиться ровно на последнем комментарии.
-    init(lenient data: Data) throws {
-        var reader = TagByteReader(Data(data))
-        let vendor = try reader.lengthPrefixed(littleEndian: true)
-        let count = try reader.integer(4, littleEndian: true)
-        guard count <= reader.remaining / 4 else { throw AudioMetadataFile.Failure.damaged }
-        var values: [Data] = []
-        for _ in 0..<count { values.append(try reader.lengthPrefixed(littleEndian: true)) }
-        self.init(vendor: vendor, values: values)
     }
 }

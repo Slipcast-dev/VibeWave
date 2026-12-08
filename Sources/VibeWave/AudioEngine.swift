@@ -84,6 +84,15 @@ final class AudioEngine {
         }
     }
 
+    deinit {
+        if let observer = configurationObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        balance.removeTap(onBus: 0)
+        engine.stop()
+        if let url = accessedURL { url.stopAccessingSecurityScopedResource() }
+    }
+
     var isLoaded: Bool { activeInfo != nil }
     var duration: Double { activeInfo?.duration ?? 0 }
 
@@ -104,7 +113,7 @@ final class AudioEngine {
     }
 
     /// Загружает файл вместо текущего (без запуска). Ошибка оставляет движок пустым.
-    func load(_ url: URL) throws -> Info {
+    func load(_ url: URL, plan initialPlan: AudioStreamPlan? = nil) throws -> Info {
         unload()
         do {
             try openNativeFile(url)
@@ -113,8 +122,16 @@ final class AudioEngine {
             activeInfo = info
             activeURL = url
             activeFormat = file.processingFormat
+            plan = initialPlan
             try connectAndStart(format: file.processingFormat)
-            schedule(from: 0)
+            if let initialPlan = initialPlan, initialPlan.options.usesTransitions {
+                stream = AudioTransitionStream(plan: initialPlan, url: url, start: 0)
+                startFrame = 0
+                applyReplayGain()
+            } else {
+                schedule(from: 0)
+                applyReplayGain()
+            }
             return info
         } catch {
             unload()
@@ -122,12 +139,19 @@ final class AudioEngine {
         }
     }
 
-    /// Очередь PCM пересоздаётся после изменения будущего порядка. В нативном
-    /// режиме пересчёт ReplayGain меняет только усиление, без перерыва звука.
+    /// В режиме переходов изменение очереди или EQ обновляет поток без остановки звука.
+    /// Полное пересоздание выполняется только при переключении режима переходов/ReplayGain.
     func configurePlayback(_ newPlan: AudioStreamPlan) {
         guard isLoaded, plan != newPlan else { return }
+        let previous = plan
         let wasStreaming = transitions != nil
         plan = newPlan
+        if let activeStream = transitions, newPlan.options.usesTransitions,
+           previous?.current.track.id == newPlan.current.track.id,
+           previous?.options == newPlan.options {
+            decodeQueue.async { activeStream.update(plan: newPlan) }
+            return
+        }
         if wasStreaming || newPlan.options.usesTransitions {
             seek(to: currentTime)
         } else {
@@ -169,6 +193,14 @@ final class AudioEngine {
 
     /// Последний кадр остаётся в расписании, чтобы перемотка в конец завершила трек.
     func seek(to seconds: Double) {
+        do {
+            try seekInternal(to: seconds)
+        } catch {
+            onFailure?(error)
+        }
+    }
+
+    private func seekInternal(to seconds: Double) throws {
         guard let url = activeURL, let rate = activeFormat?.sampleRate else { return }
         let frame = min(AVAudioFramePosition(max(0, min(seconds, duration)) * rate),
                         max(0, AVAudioFramePosition((duration * rate).rounded()) - 1))
@@ -176,19 +208,15 @@ final class AudioEngine {
         resetSchedule()
         isPlaying = false
         stoppedTime = Double(frame) / rate
-        do {
-            if let plan = plan, plan.options.usesTransitions {
-                stream = AudioTransitionStream(plan: plan, url: url, start: frame)
-                startFrame = frame
-            } else {
-                if sourceURL != url { try openNativeFile(url) }
-                schedule(from: frame)
-            }
-            applyReplayGain()
-            if wasPlaying, !play() { throw CocoaError(.featureUnsupported) }
-        } catch {
-            onFailure?(error)
+        if let plan = plan, plan.options.usesTransitions {
+            stream = AudioTransitionStream(plan: plan, url: url, start: frame)
+            startFrame = frame
+        } else {
+            if sourceURL != url { try openNativeFile(url) }
+            schedule(from: frame)
         }
+        applyReplayGain()
+        if wasPlaying, !play() { throw CocoaError(.featureUnsupported) }
     }
 
     func unload() {
@@ -257,6 +285,7 @@ final class AudioEngine {
     }
 
     private func resetSchedule() {
+        let waitForFeeder = decoding && (stream is AudioSourceFeeder)
         generation += 1
         player.stop()
         stream = nil
@@ -265,6 +294,9 @@ final class AudioEngine {
         scheduledCount = 0
         submittedFrames = 0
         timelineOrigin = 0
+        // Дожидаемся завершения активного чтения AudioSourceFeeder на decodeQueue,
+        // чтобы не обращаться к потоконебезопасному OggAudioSource одновременно из двух потоков.
+        if waitForFeeder { decodeQueue.sync {} }
     }
 
     /// Поддерживает очередь коротких буферов. Время UI и текущий трек
@@ -368,7 +400,7 @@ final class AudioEngine {
         isPlaying = false
         do {
             try connectAndStart(format: format)
-            seek(to: time)
+            try seekInternal(to: time)
             if wasPlaying {
                 guard play() else { throw CocoaError(.featureUnsupported) }
                 onRecovered?(time)

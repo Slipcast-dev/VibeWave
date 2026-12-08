@@ -1,5 +1,6 @@
 import Combine
 import MediaPlayer
+import os
 
 /// Системные команды относятся к активному источнику Now Playing.
 @MainActor
@@ -10,8 +11,24 @@ final class MediaKeyControls {
     private var targets: [(MPRemoteCommand, Any)] = []
     private var observation: AnyCancellable?
     private var hasPlayed = false
+    private let isActive = OSAllocatedUnfairLock(initialState: false)
+    private var lastPublished: (trackID: UUID, title: String, playing: Bool, duration: Double, position: Double, timestamp: Date)?
 
     init(model: PlayerModel) { self.model = model }
+
+    deinit {
+        let registered = targets
+        let center = nowPlaying
+        let cleanup = {
+            for (command, target) in registered {
+                command.removeTarget(target)
+                command.isEnabled = false
+            }
+            center.nowPlayingInfo = nil
+            center.playbackState = .stopped
+        }
+        if Thread.isMainThread { cleanup() } else { DispatchQueue.main.async(execute: cleanup) }
+    }
 
     func start() {
         guard let model = model, observation == nil else { return }
@@ -45,7 +62,9 @@ final class MediaKeyControls {
 
     private func register(_ command: MPRemoteCommand, handler: @escaping (PlayerModel, MPRemoteCommandEvent) -> Void) {
         command.isEnabled = false
+        let activeFlag = isActive
         let token = command.addTarget { [weak self] event in
+            guard activeFlag.withLock({ $0 }) else { return .noActionableNowPlayingItem }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.hasPlayed, let model = self.model, model.current != nil else { return }
                 handler(model, event)
@@ -59,7 +78,20 @@ final class MediaKeyControls {
         guard let model = model, let track = model.current else { clear(); return }
         hasPlayed = hasPlayed || model.playing
         guard hasPlayed else { return } // Восстановленная пауза не захватывает медиаклавиши при запуске.
+        isActive.withLock { $0 = true }
         for (command, _) in targets where !command.isEnabled { command.isEnabled = true }
+
+        let now = Date()
+        if let last = lastPublished,
+           last.trackID == track.id,
+           last.title == track.title,
+           last.playing == model.playing,
+           abs(last.duration - model.duration) < 0.5 {
+            let expected = last.playing ? last.position + now.timeIntervalSince(last.timestamp) : last.position
+            if abs(model.position - expected) < 1.5 { return }
+        }
+
+        lastPublished = (track.id, track.title, model.playing, model.duration, model.position, now)
         nowPlaying.nowPlayingInfo = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyPlaybackDuration: model.duration,
@@ -72,6 +104,8 @@ final class MediaKeyControls {
     }
 
     private func clear() {
+        isActive.withLock { $0 = false }
+        lastPublished = nil
         guard hasPlayed else { return }
         hasPlayed = false
         for (command, _) in targets { command.isEnabled = false }

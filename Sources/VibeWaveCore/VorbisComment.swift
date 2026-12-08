@@ -6,14 +6,16 @@ struct VorbisComment {
     let vendor: Data
     let values: [Data]
 
-    init(_ data: Data) throws {
+    init(_ data: Data, allowTrailing: Bool = false) throws {
         var reader = TagByteReader(data)
         vendor = try reader.lengthPrefixed(littleEndian: true)
         let count = try reader.integer(4, littleEndian: true)
         guard count <= reader.remaining / 4 else { throw AudioMetadataFile.Failure.damaged }
         var result: [Data] = []
         for _ in 0..<count { result.append(try reader.lengthPrefixed(littleEndian: true)) }
-        guard reader.remaining == 0 else { throw AudioMetadataFile.Failure.damaged }
+        if !allowTrailing {
+            guard reader.remaining == 0 else { throw AudioMetadataFile.Failure.damaged }
+        }
         values = result
     }
 
@@ -55,6 +57,11 @@ struct VorbisComment {
             data.append(value)
         }
         return data
+    }
+
+    static func rawKey(_ value: Data) -> String? {
+        guard let equal = value.firstIndex(of: 0x3D) else { return nil }
+        return String(data: value[value.startIndex..<equal], encoding: .utf8)?.uppercased()
     }
 
     static func split(_ value: Data) -> (String, String)? {

@@ -30,6 +30,7 @@ extension PlayerModel {
     /// Один отложенный пересчёт после серии изменений. Отменённая работа
     /// не обновляет выдачу, а чтение файлов и сортировка идут вне главного потока.
     func scheduleQueries() {
+        guard !suppressQueryScheduling else { return }
         queryTask?.cancel()
         queryReady = false
         guard showsQueryResults || !smartPlaylists.isEmpty else { return }
@@ -63,12 +64,14 @@ extension PlayerModel {
                     let fields: [AudioTagField: String]
                     if let value = tags[url] ?? cached[url] {
                         fields = value
+                    } else if let readFields = try? TrackTagAccess.withURL(track, {
+                        try AudioMetadataFile.read($0, includeArtwork: false).fields
+                    }) {
+                        fields = readFields
+                        tags[url] = readFields
                     } else {
-                        fields = (try? TrackTagAccess.withURL(track) {
-                            try AudioMetadataFile.read($0, includeArtwork: false).fields
-                        }) ?? [:]
+                        fields = [:]
                     }
-                    tags[url] = fields
                     return QueryRecord(track: track, sourceID: entry.sourceID, tags: fields,
                                        rating: activity.rating(for: url), history: activity.summaries[url.path])
                 }
@@ -84,9 +87,22 @@ extension PlayerModel {
                 }
                 let base = activeList.flatMap { byList[$0] }
                 let results: [QueryRecord]
-                if search {
-                    let candidates = scope == .library ? records : base ?? section.map(record)
-                    results = query.apply(to: candidates, text: text, fields: options.fields, now: now)
+                if search && !Task.isCancelled {
+                    let candidates: [QueryRecord]
+                    if scope == .library {
+                        candidates = records
+                    } else if let base = base {
+                        candidates = base
+                    } else {
+                        var sectionRecords: [QueryRecord] = []
+                        sectionRecords.reserveCapacity(section.count)
+                        for entry in section {
+                            if Task.isCancelled { break }
+                            sectionRecords.append(record(entry))
+                        }
+                        candidates = sectionRecords
+                    }
+                    results = Task.isCancelled ? [] : query.apply(to: candidates, text: text, fields: options.fields, now: now)
                 } else {
                     results = base ?? []
                 }
@@ -95,7 +111,7 @@ extension PlayerModel {
             let (tags, counts, results) = await withTaskCancellationHandler(operation: { await work.value },
                                                                           onCancel: { work.cancel() })
             guard !Task.isCancelled else { return }
-            self.queryTags = tags
+            self.queryTags.merge(tags) { _, new in new }
             self.smartCounts = counts
             self.queryResults = results
             self.queryReady = true

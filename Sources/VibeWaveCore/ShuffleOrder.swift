@@ -59,15 +59,24 @@ public struct ShuffleOrder: Codable {
         members = updated
     }
 
+    private static let maximumHistory = 500
+
     /// На границе цикла избегаем двух одинаковых треков подряд, если есть выбор.
     public mutating func advance(from current: UUID, repeatingQueue: Bool) -> UUID? {
         if next == nil, repeatingQueue {
             var cycle = Array(members).shuffled()
-            if cycle.count > 1, cycle.first == current { cycle.swapAt(0, 1) }
+            if cycle.count > 1, cycle.first == current {
+                cycle.swapAt(0, Int.random(in: 1..<cycle.count))
+            }
             pending = cycle[...]
         }
         guard let next = forward.popLast() ?? pending.popFirst() else { return nil }
-        if next != current, members.contains(current) { past.append(current) }
+        if next != current, members.contains(current) {
+            past.append(current)
+            if past.count > Self.maximumHistory {
+                past.removeFirst(past.count - Self.maximumHistory)
+            }
+        }
         return next
     }
 

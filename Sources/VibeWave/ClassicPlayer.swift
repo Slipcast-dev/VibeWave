@@ -19,7 +19,7 @@ struct ClassicPlayerPanel: View {
             HStack(alignment: .top, spacing: 6) {
                 display
                 VStack(alignment: .leading, spacing: 5) {
-                    Marquee(text: marqueeText).frame(height: 18)
+                    Marquee(text: marqueeText, active: model.playing).frame(height: 18)
                         .background(theme.background).retroBevel(theme, sunken: true)
                     info
                     HStack(spacing: 6) {
@@ -33,9 +33,8 @@ struct ClassicPlayerPanel: View {
                         RetroSlider(value: $model.volume, theme: theme)
                             .frame(minWidth: 70).help(s.volume).accessibilityLabel(s.volume)
                         Text(s.balanceShort).font(.custom("Arial", size: 10).weight(.bold)).help(s.balance)
-                        RetroSlider(value: $model.balance, range: -1...1, theme: theme)
+                        RetroSlider(value: $model.balance, range: -1...1, theme: theme, doubleTapValue: 0)
                             .frame(width: 56).help(s.balanceHelp).accessibilityLabel(s.balance)
-                            .simultaneousGesture(TapGesture(count: 2).onEnded { model.balance = 0 })
                     }
                 }
             }
@@ -184,16 +183,38 @@ struct ClassicPlayerPanel: View {
 
 // MARK: - Элементы панели
 
-/// Бегущая строка: прокручивается, только если текст не помещается.
 /// Полоса позиции следит только за часами воспроизведения.
+/// Во время перетаскивания бегунок двигается локально, а перемотка движка выполняется по отпусканию.
 private struct PositionSlider: View {
     let model: PlayerModel
     @ObservedObject var clock: PlaybackClock
     let duration: Double
     let theme: PlayerTheme
+    @State private var scrubbing: Double?
+
     var body: some View {
-        RetroSlider(value: Binding(get: { clock.position }, set: { model.seek($0) }),
-                    range: 0...max(1, duration), theme: theme)
+        RetroSlider(
+            value: Binding(
+                get: { scrubbing ?? clock.position },
+                set: { newValue in
+                    if scrubbing != nil {
+                        scrubbing = newValue
+                    } else {
+                        model.seek(newValue)
+                    }
+                }
+            ),
+            range: 0...max(1, duration),
+            theme: theme,
+            onEditingChanged: { editing in
+                if editing {
+                    scrubbing = clock.position
+                } else if let target = scrubbing {
+                    scrubbing = nil
+                    model.seek(target)
+                }
+            }
+        )
     }
 }
 
@@ -212,17 +233,26 @@ private struct TimeReadout: View {
     }
 }
 
+/// Бегущая строка: прокручивается только во время воспроизведения и если текст не помещается.
 private struct Marquee: View {
     let text: String
+    let active: Bool
+    private let textWidth: CGFloat
     private static let font = NSFont(name: "Arial", size: 12) ?? .systemFont(ofSize: 12)
-    private var textWidth: CGFloat { (text as NSString).size(withAttributes: [.font: Self.font]).width }
+
+    init(text: String, active: Bool) {
+        self.text = text
+        self.active = active
+        self.textWidth = (text as NSString).size(withAttributes: [.font: Self.font]).width
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let fits = textWidth + 12 <= geometry.size.width
-            TimelineView(.animation(minimumInterval: 1 / 30, paused: fits)) { context in
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: fits || !active)) { context in
                 let gap: CGFloat = 40
                 let cycle = textWidth + gap
-                let shift = fits ? 0 : CGFloat(context.date.timeIntervalSinceReferenceDate * 28).truncatingRemainder(dividingBy: cycle)
+                let shift = (fits || !active) ? 0 : CGFloat(context.date.timeIntervalSinceReferenceDate * 28).truncatingRemainder(dividingBy: cycle)
                 HStack(spacing: gap) {
                     label
                     if !fits { label }
@@ -253,17 +283,18 @@ private struct SpectrumView: View {
             Canvas { canvas, size in
                 let count = 19
                 let step = size.width / CGFloat(count)
+                var bars = Path()
                 for index in 0..<count {
                     let level = index < count / 2 ? left : right
                     let wave = 0.55 + 0.45 * sin(Double(index) * 1.9 + time * (5 + Double(index % 4)))
                     let tilt = 1 - Double(index) / Double(count) * 0.45
                     let blocks = Int((Double(size.height - 1) / 3 * min(1, level * wave * tilt * 1.15)).rounded())
                     for block in 0..<blocks {
-                        let rect = CGRect(x: CGFloat(index) * step, y: size.height - 1 - CGFloat(block + 1) * 3,
-                                          width: step - 2, height: 2)
-                        canvas.fill(Path(rect), with: .color(theme.accent))
+                        bars.addRect(CGRect(x: CGFloat(index) * step, y: size.height - 1 - CGFloat(block + 1) * 3,
+                                            width: step - 2, height: 2))
                     }
                 }
+                canvas.fill(bars, with: .color(theme.accent))
                 var baseline = Path()
                 baseline.addRect(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1))
                 canvas.fill(baseline, with: .color(theme.shadow))

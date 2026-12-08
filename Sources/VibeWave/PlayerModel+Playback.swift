@@ -207,7 +207,7 @@ extension PlayerModel {
     /// Аудиоустройство пропало, и продолжить воспроизведение не удалось.
     func playbackLost(_ cause: Error) {
         let track = current
-        stop()
+        stop(preservingSession: true)
         error = track.map { strings.errorPlay($0.title, AudioDecoding.message(cause, strings: strings)) }
             ?? strings.errorAudioDevice
     }
@@ -225,11 +225,17 @@ extension PlayerModel {
         }
         // Следующий трек открыл поток переходов; устаревшую закладку обновляем здесь,
         // как при обычном запуске трека.
-        _ = try? resolvedURL(of: boundary.item.track)
-        setNowPlaying(boundary.item.track, info: boundary.info)
+        var activeTrack = boundary.item.track
+        if let updated = try? resolvedTrack(of: activeTrack) {
+            activeTrack = updated.track
+            if let index = queue.firstIndex(where: { $0.id == activeTrack.id }) {
+                queue[index] = activeTrack
+            }
+        }
+        setNowPlaying(activeTrack, info: boundary.info)
         self.position = position
         if playing { resumeListening(at: position) }
-        engine.replenish(audioPlan(for: boundary.item.track), after: boundary.ordinal)
+        engine.replenish(audioPlan(for: activeTrack), after: boundary.ordinal)
     }
 
     private func audioPlan(for track: Track) -> AudioStreamPlan {
@@ -256,7 +262,7 @@ extension PlayerModel {
             }
         }
         func item(_ track: Track) -> AudioStreamItem {
-            AudioStreamItem(track: track, cachedGain: audioOptions.replayGain == .off ? nil : gainStore.values(for: track))
+            AudioStreamItem(track: track, cachedGain: audioOptions.replayGain == .off ? nil : gainStore.cachedValues(for: track))
         }
         return AudioStreamPlan(current: item(track), upcoming: upcoming.map(item), options: audioOptions,
                                equalizer: audioOptions.replayGain == .off ? EqualizerSettings() : equalizer)
@@ -282,15 +288,16 @@ extension PlayerModel {
     private func startTrack(_ track: Track) {
         clearPlaybackState()
         do {
-            let info = try engine.load(try resolvedURL(of: track))
-            setNowPlaying(track, info: info)
-            configureAudio()
+            let resolved = try resolvedTrack(of: track)
+            let plan = audioPlan(for: resolved.track)
+            let info = try engine.load(resolved.url, plan: plan)
+            setNowPlaying(resolved.track, info: info)
             guard engine.play() else { throw NSError(domain: "VibeWave", code: 1, userInfo: [NSLocalizedDescriptionKey: strings.errorAudioDevice]) }
             playing = true
             resumeListening(at: engine.currentTime)
             startTimer()
         } catch {
-            stop()
+            stop(preservingSession: true)
             self.error = strings.errorPlay(track.title, AudioDecoding.message(error, strings: strings))
         }
     }
@@ -298,23 +305,41 @@ extension PlayerModel {
     /// Закладка позволяет найти файл после перемещения; устаревшая закладка пересоздаётся
     /// во всех источниках, где встречается трек.
     private func resolvedURL(of track: Track) throws -> URL {
-        guard let data = track.bookmark else { return track.url }
+        try resolvedTrack(of: track).url
+    }
+
+    private func resolvedTrack(of track: Track) throws -> (url: URL, track: Track) {
+        guard let data = track.bookmark else { return (track.url, track) }
         var stale = false
         let resolved = try URL(resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale)
-        guard stale else { return resolved }
+        guard stale else { return (resolved, track) }
         let scoped = resolved.startAccessingSecurityScopedResource()
         defer { if scoped { resolved.stopAccessingSecurityScopedResource() } }
         let fresh = try resolved.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
-        func update(_ tracks: inout [Track]) {
-            guard let row = tracks.firstIndex(where: { $0.id == track.id }) else { return }
-            tracks[row].bookmark = fresh
-            tracks[row].url = resolved
+        var updatedTrack = track
+        updatedTrack.bookmark = fresh
+        updatedTrack.url = resolved
+        var changed = false
+        for index in playlists.indices {
+            if let row = playlists[index].tracks.firstIndex(where: { $0.id == track.id }) {
+                playlists[index].tracks[row].bookmark = fresh
+                playlists[index].tracks[row].url = resolved
+                changed = true
+            }
         }
-        for index in playlists.indices { update(&playlists[index].tracks) }
-        for index in folders.indices { update(&folders[index].tracks) }
-        update(&openTracks)
-        save()
-        return resolved
+        for index in folders.indices {
+            if let row = folders[index].tracks.firstIndex(where: { $0.id == track.id }) {
+                folders[index].tracks[row].bookmark = fresh
+                folders[index].tracks[row].url = resolved
+                changed = true
+            }
+        }
+        if let row = openTracks.firstIndex(where: { $0.id == track.id }) {
+            openTracks[row].bookmark = fresh
+            openTracks[row].url = resolved
+        }
+        if changed { save() }
+        return (resolved, updatedTrack)
     }
 
     private func startTimer() {

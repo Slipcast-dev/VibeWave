@@ -186,8 +186,10 @@ struct MP3Tag: AudioTagContainer {
     }
 
     private static func decode(_ data: Data, encoding: UInt8) -> String? {
-        guard let format = textEncoding(encoding) else { return nil }
-        return String(data: data, encoding: format)?.trimmingCharacters(in: CharacterSet(charactersIn: "\0"))
+        guard let format = textEncoding(encoding), let raw = String(data: data, encoding: format) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\0"))
+        if let nul = trimmed.firstIndex(of: "\0") { return String(trimmed[..<nul]) }
+        return trimmed
     }
 
     private static func terminator(in data: Data, from start: Int, encoding: UInt8) -> (Int, Int)? {

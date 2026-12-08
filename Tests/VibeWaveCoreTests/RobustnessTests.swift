@@ -204,6 +204,44 @@ final class RobustnessTests: XCTestCase {
         let manifest = try JSONDecoder().decode(UpdateManifest.self, from: Data(json.utf8))
         XCTAssertNil(manifest.manifestSignature)
     }
+
+    func testAuditEdgeCasesForVersionsPlaylistsQueriesAndListening() throws {
+        XCTAssertNil(AppVersion("vv1.0.0"))
+        XCTAssertNil(AppVersion("+1.0.0"))
+        XCTAssertNil(AppVersion("1.0.0-../../evil"))
+        XCTAssertNil(AppVersion("1.0.0/evil"))
+
+        let playlist = URL(fileURLWithPath: "/tmp/music/list.m3u8")
+        XCTAssertNil(PlaylistFile.localURL(for: PlaylistFile.Entry(path: "\\/server/share/a.mp3", title: nil), in: playlist))
+        XCTAssertNil(PlaylistFile.localURL(for: PlaylistFile.Entry(path: "/\\server/share/a.mp3", title: nil), in: playlist))
+        XCTAssertEqual(
+            PlaylistFile.localURL(for: PlaylistFile.Entry(path: "Track:01.mp3", title: nil), in: playlist)?.lastPathComponent,
+            "Track:01.mp3"
+        )
+
+        var query = LibraryQuery()
+        query.sort = .duration
+        let records = [
+            QueryRecord(track: Track(url: URL(fileURLWithPath: "/a.mp3"), duration: .nan), sourceID: nil, tags: [:], rating: 0, history: nil),
+            QueryRecord(track: Track(url: URL(fileURLWithPath: "/b.mp3"), duration: 120), sourceID: nil, tags: [:], rating: 0, history: nil),
+            QueryRecord(track: Track(url: URL(fileURLWithPath: "/c.mp3"), duration: 60), sourceID: nil, tags: [:], rating: 0, history: nil)
+        ]
+        let sorted = query.apply(to: records)
+        XCTAssertEqual(sorted.count, 3)
+
+        var session = ListeningSession()
+        session.resume(at: 10, time: 100)
+        XCTAssertFalse(session.sample(position: .nan, time: 105, duration: 120, threshold: 30))
+        XCTAssertTrue(session.sample(position: 45, time: 135, duration: 120, threshold: 30))
+
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("VibeWave-BOM-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let store = LibraryStore(url: temp.appendingPathComponent("library.json"))
+        let bomData = Data([0xEF, 0xBB, 0xBF]) + Data("[]".utf8)
+        try bomData.write(to: store.url)
+        XCTAssertEqual(try store.loadSnapshot().playlists, [])
+    }
 }
 
 /// Детерминированный генератор для воспроизводимого фаззинга.

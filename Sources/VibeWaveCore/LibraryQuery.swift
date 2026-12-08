@@ -65,13 +65,14 @@ public struct LibraryQuery: Codable, Equatable, Sendable {
     public func apply(to records: [QueryRecord], text: String = "", fields: Set<QueryField> = Set(QueryField.textSearchFields),
                       now: Date = Date()) -> [QueryRecord] {
         let query = Self.fold(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        let compiledRules = rules.map { CompiledRule($0, now: now) }
         var results = records.filter { record in
             let matchesText = query.isEmpty || fields.contains { Self.fold(record.text($0)).contains(query) }
                 || (fields.contains(.title) && Self.fold(record.track.title).contains(query))
             guard matchesText else { return false }
-            if rules.isEmpty { return true }
-            if matchAny { return rules.contains { $0.matches(record, now: now) } }
-            return rules.allSatisfy { $0.matches(record, now: now) }
+            if compiledRules.isEmpty { return true }
+            if matchAny { return compiledRules.contains { $0.matches(record) } }
+            return compiledRules.allSatisfy { $0.matches(record) }
         }
         if let sort = sort {
             results = results.enumerated().sorted { lhs, rhs in
@@ -83,8 +84,10 @@ public struct LibraryQuery: Codable, Equatable, Sendable {
         return limit > 0 ? Array(results.prefix(limit)) : results
     }
 
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
     static func fold(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: posixLocale)
     }
 }
 
@@ -137,9 +140,9 @@ public struct QueryRecord: Sendable {
 
     func number(_ field: QueryField) -> Double? {
         switch field {
-        case .year: return tags[.year].flatMap { Double($0.prefix(4)) }
+        case .year: return tags[.year].flatMap { Double($0.prefix(4)) }.flatMap { $0.isFinite ? $0 : nil }
         case .rating: return Double(rating)
-        case .duration: return track.duration
+        case .duration: return track.duration.isFinite ? track.duration : nil
         case .plays: return Double(history?.count ?? 0)
         default: return nil
         }
@@ -169,33 +172,68 @@ public struct QueryRecord: Sendable {
     }
 }
 
-private extension QueryRule {
-    func matches(_ record: QueryRecord, now: Date) -> Bool {
-        guard isValid else { return false }
-        let input = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if operation == .exists { return record.date(field) != nil }
-        if operation == .missing { return record.date(field) == nil }
-        if let days = Double(input.replacingOccurrences(of: ",", with: ".")) {
-            if operation == .withinDays || operation == .olderThanDays {
-                guard let date = record.date(field) else { return false }
-                let cutoff = now.addingTimeInterval(-days * 86_400)
-                return operation == .withinDays ? (cutoff...now).contains(date) : date < cutoff
+private struct CompiledRule {
+    enum Mode {
+        case invalid
+        case dateExists(Bool)
+        case withinDays(cutoff: Date, now: Date)
+        case olderThanDays(cutoff: Date)
+        case numeric(QueryOperator, Double)
+        case text(QueryOperator, String)
+    }
+
+    let field: QueryField
+    let mode: Mode
+
+    init(_ rule: QueryRule, now: Date) {
+        field = rule.field
+        guard rule.isValid else { mode = .invalid; return }
+        if rule.operation == .exists { mode = .dateExists(true); return }
+        if rule.operation == .missing { mode = .dateExists(false); return }
+        let input = rule.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let value = Double(input.replacingOccurrences(of: ",", with: ".")) {
+            if rule.operation == .withinDays {
+                mode = .withinDays(cutoff: now.addingTimeInterval(-value * 86_400), now: now)
+                return
             }
-            if field.operators.contains(.atLeast) {
-                guard let number = record.number(field) else { return false }
-                switch operation {
-                case .atLeast: return number >= days
-                case .atMost: return number <= days
-                default: return number == days
-                }
+            if rule.operation == .olderThanDays {
+                mode = .olderThanDays(cutoff: now.addingTimeInterval(-value * 86_400))
+                return
+            }
+            if rule.field.operators.contains(.atLeast) {
+                mode = .numeric(rule.operation, value)
+                return
             }
         }
-        let needle = LibraryQuery.fold(input)
-        let candidate = LibraryQuery.fold(record.text(field))
-        switch operation {
-        case .contains: return candidate.contains(needle)
-        case .notEquals: return candidate != needle
-        default: return candidate == needle
+        mode = .text(rule.operation, LibraryQuery.fold(input))
+    }
+
+    func matches(_ record: QueryRecord) -> Bool {
+        switch mode {
+        case .invalid:
+            return false
+        case .dateExists(let expected):
+            return (record.date(field) != nil) == expected
+        case let .withinDays(cutoff, now):
+            guard let date = record.date(field) else { return false }
+            return (cutoff...now).contains(date)
+        case .olderThanDays(let cutoff):
+            guard let date = record.date(field) else { return false }
+            return date < cutoff
+        case let .numeric(operation, target):
+            guard let number = record.number(field) else { return false }
+            switch operation {
+            case .atLeast: return number >= target
+            case .atMost: return number <= target
+            default: return number == target
+            }
+        case let .text(operation, needle):
+            let candidate = LibraryQuery.fold(record.text(field))
+            switch operation {
+            case .contains: return candidate.contains(needle)
+            case .notEquals: return candidate != needle
+            default: return candidate == needle
+            }
         }
     }
 }

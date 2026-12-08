@@ -44,6 +44,7 @@ final class PlayerModel: NSObject, ObservableObject {
     /// Группировка общего списка по плейлистам и папкам; влияет и на очередь.
     @Published var groupByPlaylists = UserDefaults.standard.bool(forKey: "library.grouped") {
         didSet {
+            cachedLibraryQueueTracks = nil
             UserDefaults.standard.set(groupByPlaylists, forKey: "library.grouped")
             if playbackSource == .library { refreshPlaybackQueue() }
             scheduleQueries()
@@ -119,14 +120,17 @@ final class PlayerModel: NSObject, ObservableObject {
         didSet {
             var validated = audioOptions
             validated.validate()
-            if validated != audioOptions { audioOptions = validated }
+            if validated != audioOptions {
+                audioOptions = validated
+                return
+            }
             if let data = try? JSONEncoder().encode(audioOptions) { playbackDefaults.set(data, forKey: "playback.audio") }
             configureAudio()
         }
     }
     @Published var gainProgress: (done: Int, total: Int)?
     @Published var gainReport: String?
-    var gainJob: ImportJob?
+    @Published var gainJob: ImportJob?
     let gainStore: ReplayGainStore
     let userEqualizerPresets: EqualizerPresetLibrary
     /// Позиция меняется четыре раза в секунду. Она хранится в отдельном объекте,
@@ -181,6 +185,8 @@ final class PlayerModel: NSObject, ObservableObject {
     var librarySectionStart: String?
     private let store: LibraryStore
     private var cachedLibraryEntries: [LibraryEntry]?
+    private var cachedLibraryQueueTracks: [Track]?
+    var suppressQueryScheduling = false
     // После ошибки чтения не перезаписываем повреждённую библиотеку молча.
     private var canSave = true
 
@@ -224,6 +230,7 @@ final class PlayerModel: NSObject, ObservableObject {
         engine.onRecovered = { [weak self] position in self?.resumeListening(at: position) }
         // Отложенная запись другого экземпляра модели должна попасть на диск до чтения.
         PersistenceQueue.shared.flush()
+        suppressQueryScheduling = true
         do {
             // При первом запуске нового имени читаем прежнюю библиотеку без её удаления.
             if !FileManager.default.fileExists(atPath: store.url.path) {
@@ -248,6 +255,8 @@ final class PlayerModel: NSObject, ObservableObject {
             listeningStoreReadable = false
             self.error = "\(strings.listeningHistory)\n\(error.localizedDescription)"
         }
+        suppressQueryScheduling = false
+        scheduleQueries()
     }
 
     private func apply(_ snapshot: LibrarySnapshot) {
@@ -344,6 +353,7 @@ final class PlayerModel: NSObject, ObservableObject {
     /// представления читают его при каждой перерисовке.
     private func libraryChanged() {
         cachedLibraryEntries = nil
+        cachedLibraryQueueTracks = nil
         scheduleQueries()
     }
 
@@ -377,7 +387,12 @@ final class PlayerModel: NSObject, ObservableObject {
     }
 
     /// Очередь раздела «Вся музыка» совпадает с тем, что видно на экране.
-    var libraryQueueTracks: [Track] { libraryQueue(startingSection: nil) }
+    var libraryQueueTracks: [Track] {
+        if let cached = cachedLibraryQueueTracks { return cached }
+        let tracks = libraryQueue(startingSection: nil)
+        cachedLibraryQueueTracks = tracks
+        return tracks
+    }
 
     /// В режиме «По плейлистам» очередь начинается с раздела, где запущен трек:
     /// копия трека в другом плейлисте не подменяет его соседей.

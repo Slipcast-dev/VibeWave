@@ -12,6 +12,7 @@ final class DiagnosticsRecorder: NSObject, MXMetricManagerSubscriber {
     static let keptReports = 20
 
     let directory: URL
+    private let queue = DispatchQueue(label: "VibeWave.diagnostics", qos: .utility)
     private let logger = Logger(subsystem: "local.vibewave.player", category: "diagnostics")
 
     init(directory: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -28,16 +29,18 @@ final class DiagnosticsRecorder: NSObject, MXMetricManagerSubscriber {
     }
 
     func store(_ report: Data, date: Date) {
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            let stamp = ISO8601DateFormatter().string(from: date).replacingOccurrences(of: ":", with: "-")
-            let file = directory.appendingPathComponent("diagnostic-\(stamp)-\(UUID().uuidString.prefix(8)).json")
-            try report.write(to: file, options: .atomic)
-            logger.notice("Saved diagnostic report \(file.lastPathComponent, privacy: .public)")
-            try prune()
-        } catch {
-            logger.error("Could not save diagnostic report: \(error.localizedDescription)")
+        queue.sync {
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+                let stamp = ISO8601DateFormatter().string(from: date).replacingOccurrences(of: ":", with: "-")
+                let file = directory.appendingPathComponent("diagnostic-\(stamp)-\(UUID().uuidString.prefix(8)).json")
+                try report.write(to: file, options: .atomic)
+                logger.notice("Saved diagnostic report \(file.lastPathComponent, privacy: .public)")
+                try prune()
+            } catch {
+                logger.error("Could not save diagnostic report: \(error.localizedDescription)")
+            }
         }
     }
 

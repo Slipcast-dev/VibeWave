@@ -67,17 +67,19 @@ public enum AudioMetadataFile {
 
     public static func write(_ edit: AudioTagEdit, to fileURL: URL) throws -> AudioMetadata {
         guard !edit.isEmpty else { return try read(fileURL) }
-        guard AudioFormat(url: fileURL)?.writesTags == true else { throw Failure.unsupportedLayout }
+        guard let format = AudioFormat(url: fileURL), format.writesTags else { throw Failure.unsupportedLayout }
         guard edit.replayGain?.isValid != false else { throw Failure.invalidReplayGain }
         for (field, value) in edit.fields {
             guard !value.contains("\0"), value.utf8.count <= 65_536 else { throw Failure.invalidField(field) }
             if value.isEmpty { continue }
-            if field == .year, (value.utf8.count != 4 || Int(value).map({ (1...9999).contains($0) }) != true) {
+            if field == .year,
+               (value.utf8.count != 4 || !value.allSatisfy({ $0 >= "0" && $0 <= "9" }) || Int(value).map({ (1...9999).contains($0) }) != true) {
                 throw Failure.invalidField(field)
             }
             if field == .track || field == .disc {
                 let numbers = value.split(separator: "/", omittingEmptySubsequences: false)
-                guard (1...2).contains(numbers.count), numbers.allSatisfy({ Int($0).map { $0 > 0 } == true }) else {
+                guard (1...2).contains(numbers.count),
+                      numbers.allSatisfy({ !$0.isEmpty && $0.allSatisfy({ $0 >= "0" && $0 <= "9" }) && Int($0).map { $0 > 0 } == true }) else {
                     throw Failure.invalidField(field)
                 }
             }
@@ -102,7 +104,7 @@ public enum AudioMetadataFile {
 
         let input = try FileHandle(forReadingFrom: url)
         defer { try? input.close() }
-        let container = try readContainer(url, input)
+        let container = try readContainer(format, input)
         guard try input.seekToEnd() > container.audioOffset else { throw Failure.damaged }
         let prefix = try container.applying(edit)
         guard prefix.count <= maximumMetadata else { throw Failure.tooLarge }
@@ -110,7 +112,8 @@ public enum AudioMetadataFile {
         let staging = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
                                       appropriateFor: url, create: true)
         defer { try? manager.removeItem(at: staging) }
-        let temporary = staging.appendingPathComponent(url.lastPathComponent)
+        let tempName = AudioFormat(url: url)?.writesTags == true ? url.lastPathComponent : fileURL.lastPathComponent
+        let temporary = staging.appendingPathComponent(tempName)
         try prefix.write(to: temporary)
         let output = try FileHandle(forWritingTo: temporary)
         defer { try? output.close() }
@@ -134,7 +137,12 @@ public enum AudioMetadataFile {
     }
 
     private static func readContainer(_ url: URL, _ file: FileHandle) throws -> AudioTagContainer {
-        switch AudioFormat(url: url) {
+        guard let format = AudioFormat(url: url) else { throw Failure.unsupportedLayout }
+        return try readContainer(format, file)
+    }
+
+    private static func readContainer(_ format: AudioFormat, _ file: FileHandle) throws -> AudioTagContainer {
+        switch format {
         case .mp3: return try MP3Tag(file: file)
         case .flac: return try FLACTag(file: file)
         default: throw Failure.unsupportedLayout
@@ -169,8 +177,9 @@ struct TagByteReader {
 
     mutating func read(_ count: Int) throws -> Data {
         guard count >= 0, count <= remaining else { throw AudioMetadataFile.Failure.damaged }
+        let start = bytes.startIndex + offset
         defer { offset += count }
-        return Data(bytes[offset..<offset + count])
+        return Data(bytes[start..<start + count])
     }
 
     mutating func lengthPrefixed(littleEndian: Bool = false) throws -> Data {

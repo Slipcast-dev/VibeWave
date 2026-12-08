@@ -16,6 +16,18 @@ public struct AudioPlaybackOptions: Codable, Equatable, Sendable {
 
     public init() {}
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        replayGain = try container.decodeIfPresent(ReplayGainMode.self, forKey: .replayGain) ?? .off
+        preamp = try container.decodeIfPresent(Double.self, forKey: .preamp) ?? 0
+        missingGain = try container.decodeIfPresent(Double.self, forKey: .missingGain) ?? 0
+        preventClipping = try container.decodeIfPresent(Bool.self, forKey: .preventClipping) ?? true
+        gapless = try container.decodeIfPresent(Bool.self, forKey: .gapless) ?? false
+        crossfade = try container.decodeIfPresent(Double.self, forKey: .crossfade) ?? 0
+        preserveAlbums = try container.decodeIfPresent(Bool.self, forKey: .preserveAlbums) ?? true
+        validate()
+    }
+
     public var usesTransitions: Bool { gapless || crossfade > 0 }
 
     public mutating func validate() {
@@ -29,14 +41,17 @@ public struct AudioPlaybackOptions: Codable, Equatable, Sendable {
     public func gain(_ values: ReplayGainValues, equalizer: EqualizerSettings) -> Double {
         guard replayGain != .off else { return 0 }
         let album = replayGain == .album && values.albumGain != nil
-        let correction = (album ? values.albumGain : values.trackGain) ?? missingGain
-        var db = correction + preamp
+        let safePreamp = preamp.isFinite ? preamp : 0
+        let safeMissing = missingGain.isFinite ? missingGain : 0
+        let correction = (album ? values.albumGain : values.trackGain) ?? safeMissing
+        var db = correction + safePreamp
         if preventClipping {
             let peak = (album ? values.albumPeak : values.trackPeak) ?? values.trackPeak ?? 1
             let headroom = equalizer.enabled
                 ? Double(max(0, equalizer.preamp + equalizer.gains.reduce(0) { $0 + max(0, $1) })) : 0
             if peak.isFinite && peak > 0 { db = min(db, -20 * log10(peak) - headroom) }
         }
+        guard db.isFinite else { return 0 }
         return min(24, max(-96, db))
     }
 }

@@ -1275,7 +1275,7 @@ struct RegressionChecks {
         let session = URLSession(configuration: sessionConfiguration)
         defer { session.invalidateAndCancel() }
         let url = URL(string: "https://vibewave-test.invalid/update.json")!
-        let configuration = Updater.Configuration(feedURL: url, publicKeys: ["test"], bundleURL: support,
+        let configuration = Updater.Configuration(feedURL: url, publicKeys: [UpdateCheckStub.keys.publicKey], bundleURL: support,
                                                   bundleIdentifier: "local.vibewave.test", currentVersion: "2.0.0")
         let updater = Updater(model: model, configuration: configuration, session: session)
         updater.checkOnLaunch { restored.automaticUpdates }
@@ -1400,6 +1400,7 @@ struct RegressionChecks {
 
 /// Отдаёт тестовый манифест без запроса к GitHub.
 private final class UpdateCheckStub: URLProtocol {
+    static let keys = UpdateSignature.generateKeyPair()
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "vibewave-test.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
@@ -1408,9 +1409,10 @@ private final class UpdateCheckStub: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return
         }
-        let manifest = UpdateManifest(version: "2.0.0", url: url.appendingPathComponent("release.zip"),
+        let unsigned = UpdateManifest(version: "2.0.0", url: url.appendingPathComponent("release.zip"),
                                       sha256: "", signature: "")
         do {
+            let manifest = try UpdateSignature.signManifest(unsigned, privateKey: Self.keys.privateKey)
             let data = try JSONEncoder().encode(manifest)
             let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

@@ -13,30 +13,61 @@
 
 ```text
 Sources/VibeWaveCore/
-  Library.swift              модели, хранилище, ручной порядок, форматирование времени
-  MusicFiles.swift           поиск поддерживаемых аудиофайлов в папке (только обычные файлы)
-  Localization.swift         языки интерфейса, выбор по системе, строки RU/EN
-  Equalizer.swift            настройки эквалайзера, частоты полос, пресеты
-  Update.swift               версии, описание обновления update.json, подпись Ed25519
+  AudioFormats.swift         реестр поддерживаемых аудиоформатов и UTType
+  AudioMetadata.swift        чтение/атомарная запись тегов MP3/FLAC, обложки, TagByteReader
   AudioPCMSource.swift       интерфейс порционного чтения PCM и перемотки, выбор декодера по формату
-  OggContainer.swift         страницы Ogg, CRC, сборка пакетов, заголовки Opus/Vorbis, последняя гранула
+  AudioPlaybackOptions.swift настройки ReplayGain, бесшовности, сведения и расчёт усиления
+  Equalizer.swift            настройки эквалайзера, частоты полос, встроенные пресеты
+  FLACTag.swift              разбор и запись метаданных и обложек FLAC
+  Library.swift              модели, хранилище, резервное копирование, ручной порядок, форматирование времени
+  LibraryQuery.swift         поиск, фильтры, сортировка, умные списки
+  ListeningActivity.swift    оценки 0–5, история прослушиваний и сессия учёта
+  Localization.swift         языки интерфейса, выбор по системе, строки RU/EN
+  LoudnessAnalyzer.swift     потоковый расчёт громкости BS.1770 / ReplayGain
+  MP3Tag.swift               разбор ID3v1/ID3v2 и запись ID3v2
+  MPEG4Metadata.swift        чтение тегов и обложек MPEG-4 Audio (M4A/M4B/M4R)
+  MusicFiles.swift           поиск поддерживаемых аудиофайлов в папке (только обычные файлы)
   OggAudioSource.swift       декодер Ogg Opus/Vorbis: AudioConverter, привязка к гранулам, перемотка
+  OggContainer.swift         страницы Ogg, потоковый CRC, сборка пакетов, заголовки Opus/Vorbis
   OggTag.swift               теги Ogg только для чтения, обложка, R128 → ReplayGain
+  PlaylistFile.swift         чтение и экспорт M3U, M3U8 и PLS
+  ReplayGain.swift           модель и разбор тегов ReplayGain
+  ShuffleOrder.swift         случайный порядок с историей назад/вперёд и ограничением размера
+  Update.swift               версии, описание обновления update.json, подпись Ed25519
+  UserEqualizerPreset.swift  пользовательские пресеты эквалайзера и JSON-перенос
   VorbisComment.swift        общий разбор Vorbis Comment для FLAC и Ogg
 Sources/VibeWave/
-  VibeWaveApp.swift          точка входа, делегат приложения, меню
+  VibeWaveApp.swift          точка входа, делегат приложения, меню, окно настроек
   RetroWindow.swift          borderless-окно, заголовок и его кнопки
-  PlayerModel.swift          состояние модели, загрузка/сохранение, производные списки
+  PlayerModel.swift          состояние модели, загрузка/сохранение, кэшированные производные списки
   PlayerModel+Library.swift  плейлисты, папки, перестановка и перенос треков
   PlayerModel+Import.swift   добавление файлов и папок, прогресс, отмена
-  PlayerModel+Playback.swift очередь воспроизведения, управление AudioEngine
-  AudioEngine.swift          AVAudioEngine: плеер, эквалайзер, баланс, уровни, перемотка
-  EqualizerPanel.swift       панель эквалайзера (popover кнопки EQ)
+  PlayerModel+Playback.swift очередь воспроизведения, управление AudioEngine, сессия
+  PlayerModel+Search.swift   фоновая индексация тегов, поиск и умные списки
+  PlayerModel+Listening.swift оценки и история прослушиваний
+  AudioDecoding.swift        открытие источников и локализация ошибок декодирования
+  AudioEngine.swift          AVAudioEngine: плеер, ReplayGain, эквалайзер, баланс, уровни, перемотка
+  AudioTransitionStream.swift бесшовное воспроизведение и сведение на выделенной очереди декодирования
+  PlaybackClock.swift        позиция воспроизведения отдельно от PlayerModel (тики не перерисовывают список)
+  PlaybackSession.swift      сохранение и восстановление очереди и позиции на паузе
+  EqualizerPanel.swift       панель эквалайзера и управление пользовательскими пресетами
+  EqualizerPresetLibrary.swift хранение пользовательских пресетов в UserDefaults
+  ReplayGainAnalysis.swift   фоновый анализ громкости, кэш и запись тегов
+  TagEditing.swift           доступ к файлам, импорт обложек и пакетная запись тегов
+  TagEditorView.swift        окно просмотра и редактирования тегов
+  PlaylistExchange.swift     импорт и экспорт M3U/M3U8/PLS
+  QueryEditor.swift          редактор фильтров и умных списков
+  GlobalShortcuts.swift      глобальные сочетания клавиш (Carbon)
+  MediaKeyControls.swift     системные медиаклавиши и Now Playing (MediaPlayer)
+  SettingsPreferences.swift  общие настройки приложения
+  ApplicationSettingsViews.swift вкладки настроек «Общие», «Метаданные», «Обновления»
+  AudioSettingsView.swift    вкладка настроек «Звук» (ReplayGain, сведение, форматы)
+  PlaybackSettingsView.swift окно «Настройки» и вкладки воспроизведения/библиотеки
+  ShortcutSettingsView.swift вкладка настроек «Горячие клавиши»
   Updater.swift              автообновление: проверка, вопрос, загрузка, момент установки
-  UpdateInstaller.swift      проверка архива и приложения, процесс замены
+  UpdateInstaller.swift      проверка архива и приложения в изолированном каталоге, процесс замены
   MediaScanner.swift         фоновое чтение файлов и папок, ImportJob, ImportProgress
   PersistenceQueue.swift     фоновая последовательная запись library.json и listening.json
-  PlaybackClock.swift        позиция воспроизведения отдельно от PlayerModel (тики не перерисовывают список)
   DiagnosticsRecorder.swift  локальные отчёты MetricKit о падениях и зависаниях
   LanguageSettings.swift     текущий язык, сохранение выбора, смена языка системы
   ContentView.swift          окно: панель плеера, плейлист, библиотека, нижняя панель
@@ -44,7 +75,8 @@ Sources/VibeWave/
   TrackTable.swift           список треков: раздел, «Общий список», «По плейлистам»
   TrackRow.swift             строка трека, контекстное меню, пункт боковой панели
   TrackDropDelegate.swift    drag and drop файлов Finder и строк приложения
-  RetroControls.swift        рамки, кнопки и ползунок в стиле Windows 95
+  RetroControls.swift        рамки (Canvas), кнопки и ползунки в стиле Windows 95
+  RetroDialog.swift          общие элементы диалогов Windows 95
   Theme.swift                палитра
 ```
 
@@ -148,8 +180,8 @@ Sources/VibeWave/
 - `UpdateManifest`, `AppVersion`, `UpdateSignature` (ядро): описание обновления, сравнение версий, SHA-256 и Ed25519 через CryptoKit. `isOffered` пропускает только более новую версию для подходящей macOS по HTTPS.
 - `Updater` (`@MainActor`): создаётся делегатом приложения, только если `Info.plist` содержит `VWUpdateFeedURL` и `VWUpdatePublicKey`, а приложение лежит в записываемом месте (не из образа диска и не в App Translocation). Через 2 с после запуска читает `update.json`, при новой версии показывает `NSAlert` «Обновить / Позже», скачивает архив через `URLSession` и в фоне передаёт его `UpdateInstaller.prepare`.
 - Момент установки: при `model.current == nil` сразу; иначе подписка на `model.$current` ждёт остановки; `applicationWillTerminate` ставит подготовленное обновление без перезапуска.
-- `UpdateInstaller.prepare`: подпись и сумма архива → `ditto -x -k` → идентификатор и версия в `Info.plist` → `codesign --verify --strict`.
-- `UpdateInstaller.launchInstaller`: пишет скрипт `install-update.sh` и запускает `/bin/sh`, который ждёт завершения процесса VibeWave, заменяет приложение переименованием с откатом при ошибке и при необходимости открывает его снова. Без прав на запись замена выполняется через `osascript … with administrator privileges`.
+- `UpdateInstaller.prepare`: подпись описания и архива, ограничение размера, SHA-256 → изоляция проверенного архива (`0700`) → `ditto -x -k` → идентификатор и версия в `Info.plist` → `codesign --verify --strict`.
+- `UpdateInstaller.launchInstaller`: передаёт сценарий через `sh -c` (без записи файла во временную папку) с фиксированным `PATH`, ждёт завершения процесса VibeWave, при работе от `root` сначала переводит `.vibewave-incoming` в `root:admin` (`go-w`), затем повторно проверяет подпись кода и SHA-256 исполняемого файла, и только после этого заменяет приложение переименованием с откатом при ошибке. Без прав на запись шаг `swap` выполняется через `osascript … with administrator privileges`.
 - Выпуск: `package-release.sh` собирает `scripts/tools/UpdateSigner.swift` вместе с ядром, проверяет, что ключ соответствует `VWUpdatePublicKey` в собранном приложении, и пишет `update.json`.
 
 ### Drag and drop

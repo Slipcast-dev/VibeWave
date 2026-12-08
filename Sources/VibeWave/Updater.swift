@@ -30,6 +30,7 @@ final class Updater: ObservableObject {
             let bundle = Bundle.main
             guard bundle.bundleURL.pathExtension == "app",
                   let feed = (bundle.object(forInfoDictionaryKey: "VWUpdateFeedURL") as? String).flatMap(URL.init(string:)),
+                  feed.scheme?.lowercased() == "https", !(feed.host?.isEmpty ?? true),
                   let key = bundle.object(forInfoDictionaryKey: "VWUpdatePublicKey") as? String, !key.isEmpty,
                   let identifier = bundle.bundleIdentifier,
                   let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
@@ -45,7 +46,6 @@ final class Updater: ObservableObject {
     private let model: PlayerModel
     private let configuration: Configuration
     private let session: URLSession
-    private let workDirectory: URL
     /// Проверенное новое приложение, ожидающее установки, и SHA-256 его исполняемого файла.
     private var prepared: (app: URL, digest: String)?
     private var installing = false
@@ -60,7 +60,6 @@ final class Updater: ObservableObject {
         settings.requestCachePolicy = .reloadIgnoringLocalCacheData
         settings.httpAdditionalHeaders = ["User-Agent": "VibeWave/\(configuration.currentVersion)"]
         self.session = session ?? URLSession(configuration: settings)
-        workDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("VibeWave-Update", isDirectory: true)
     }
 
     private var strings: Strings { LanguageSettings.shared.strings }
@@ -84,14 +83,22 @@ final class Updater: ObservableObject {
         do {
             let manifest = try await fetchManifest()
             guard AppVersion(manifest.version) != nil, AppVersion(manifest.minimumSystemVersion) != nil,
-                  manifest.url.scheme == "https" else { throw UpdateInstaller.Failure.download }
+                  manifest.url.scheme?.lowercased() == "https", !(manifest.url.host?.isEmpty ?? true) else {
+                throw UpdateInstaller.Failure.download
+            }
+            // Сначала проверяем подпись самого описания, чтобы поддельный ответ не маскировался под «нет обновлений».
+            do {
+                try UpdateSignature.verifyManifest(manifest, publicKeys: configuration.publicKeys)
+            } catch let failure as UpdateSignature.Failure {
+                model.error = strings.updateVerificationFailed(manifest.version) + " (\(failure))"
+                status = .failed
+                return
+            }
             guard manifest.isOffered(currentVersion: configuration.currentVersion,
                                      systemVersion: ProcessInfo.processInfo.operatingSystemVersion) else {
                 status = .noCompatibleUpdate
                 return
             }
-            // Заметки и предложение установки показываются только после проверки подписи описания.
-            try UpdateSignature.verifyManifest(manifest, publicKeys: configuration.publicKeys)
             guard ask(manifest) else { status = .deferred; return }
             status = .downloading
             do {
@@ -113,6 +120,7 @@ final class Updater: ObservableObject {
     private func fetchManifest() async throws -> UpdateManifest {
         let (data, response) = try await session.data(from: configuration.feedURL)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 { throw UpdateInstaller.Failure.download }
+        guard data.count <= 1_048_576 else { throw UpdateInstaller.Failure.download }
         return try JSONDecoder().decode(UpdateManifest.self, from: data)
     }
 
@@ -130,11 +138,15 @@ final class Updater: ObservableObject {
 
     private func download(_ manifest: UpdateManifest) async throws -> (app: URL, digest: String) {
         let (temporary, response) = try await session.download(from: manifest.url)
+        defer { try? FileManager.default.removeItem(at: temporary) }
         if let http = response as? HTTPURLResponse, http.statusCode != 200 { throw UpdateInstaller.Failure.download }
-        let work = workDirectory
-        try? FileManager.default.removeItem(at: work)
-        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-        let archive = work.appendingPathComponent("VibeWave-\(manifest.version).zip")
+        let fileSize = (try? temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard fileSize > 0, fileSize <= UpdateInstaller.maximumArchiveSize else { throw UpdateInstaller.Failure.archive }
+        let work = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VibeWave-Update-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let archive = work.appendingPathComponent("update.zip")
         try FileManager.default.moveItem(at: temporary, to: archive)
         let keys = configuration.publicKeys
         let identifier = configuration.bundleIdentifier

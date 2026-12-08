@@ -178,8 +178,13 @@ final class GlobalShortcuts: ObservableObject {
     }
 
     deinit {
-        for registration in registrations.values { UnregisterEventHotKey(registration.reference) }
-        if let handler = eventHandler { RemoveEventHandler(handler) }
+        let refs = registrations.values.map(\.reference)
+        let handler = eventHandler
+        let cleanup = {
+            for reference in refs { _ = UnregisterEventHotKey(reference) }
+            if let handler = handler { _ = RemoveEventHandler(handler) }
+        }
+        if Thread.isMainThread { cleanup() } else { DispatchQueue.main.async(execute: cleanup) }
     }
 
     func start(actionHandler: @escaping (ShortcutAction) -> Void) {
@@ -189,8 +194,6 @@ final class GlobalShortcuts: ObservableObject {
 
     func stop() {
         unregisterAll()
-        if let handler = eventHandler { RemoveEventHandler(handler) }
-        eventHandler = nil
         actionHandler = nil
         capturing = false
         conflicts = [:]
@@ -231,10 +234,14 @@ final class GlobalShortcuts: ObservableObject {
         let registration = try register(binding)
         if enabled && !capturing && actionHandler != nil {
             if let previous = registrations.updateValue(registration, forKey: action) {
-                UnregisterEventHotKey(previous.reference)
+                _ = UnregisterEventHotKey(previous.reference)
             }
         } else {
-            UnregisterEventHotKey(registration.reference)
+            _ = UnregisterEventHotKey(registration.reference)
+            if registrations.isEmpty, let handler = eventHandler {
+                _ = RemoveEventHandler(handler)
+                eventHandler = nil
+            }
         }
         bindings[action] = binding
         conflicts[action] = nil
@@ -243,7 +250,11 @@ final class GlobalShortcuts: ObservableObject {
 
     func clear(_ action: ShortcutAction) {
         if let registration = registrations.removeValue(forKey: action) {
-            UnregisterEventHotKey(registration.reference)
+            _ = UnregisterEventHotKey(registration.reference)
+        }
+        if registrations.isEmpty, let handler = eventHandler {
+            _ = RemoveEventHandler(handler)
+            eventHandler = nil
         }
         bindings[action] = nil
         conflicts[action] = nil
@@ -277,6 +288,10 @@ final class GlobalShortcuts: ObservableObject {
                 conflicts[action] = .unavailable(OSStatus(eventInternalErr))
             }
         }
+        if registrations.isEmpty, let handler = eventHandler {
+            _ = RemoveEventHandler(handler)
+            eventHandler = nil
+        }
     }
 
     private func register(_ binding: ShortcutBinding) throws -> Registration {
@@ -297,8 +312,12 @@ final class GlobalShortcuts: ObservableObject {
     }
 
     private func unregisterAll() {
-        for registration in registrations.values { UnregisterEventHotKey(registration.reference) }
+        for registration in registrations.values { _ = UnregisterEventHotKey(registration.reference) }
         registrations.removeAll()
+        if let handler = eventHandler {
+            _ = RemoveEventHandler(handler)
+            eventHandler = nil
+        }
     }
 
     private func save() {

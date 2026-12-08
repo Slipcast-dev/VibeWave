@@ -26,9 +26,14 @@ struct TrackTable: View {
                 } else {
                     ScrollView(.vertical) {
                         LazyVStack(spacing: 0) {
+                            let currentID = model.current?.id
+                            let playing = model.playing
+                            let activity = model.listeningActivity
                             ForEach(Array(model.queryResults.enumerated()), id: \.element.track.id) { index, entry in
-                                TrackRow(model: model, track: entry.track, number: index + 1, sourceID: entry.sourceID,
-                                         allowReorder: false, theme: theme) { model.playQuery(entry.track) }
+                                TrackRow(model: model, track: entry.track, number: index + 1,
+                                         isCurrent: currentID == entry.track.id, isPlaying: playing,
+                                         rating: activity.rating(for: entry.track.url),
+                                         sourceID: entry.sourceID, allowReorder: false, theme: theme) { model.playQuery(entry.track) }
                             }
                         }.padding(.vertical, 2)
                     }
@@ -49,25 +54,37 @@ struct TrackTable: View {
     }
 
     @ViewBuilder private var rows: some View {
+        let currentID = model.current?.id
+        let playing = model.playing
+        let activity = model.listeningActivity
         if !library {
             let tracks = model.visibleTracks
             let source = model.selectedID
             ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                TrackRow(model: model, track: track, number: index + 1, sourceID: source, dropTargetID: source,
+                TrackRow(model: model, track: track, number: index + 1,
+                         isCurrent: currentID == track.id, isPlaying: playing,
+                         rating: activity.rating(for: track.url),
+                         sourceID: source, dropTargetID: source,
                          theme: theme) { model.play(track, in: tracks, playlistID: source) }
             }
         } else if model.groupByPlaylists {
             ForEach(model.librarySections) { section in
                 SectionHeader(model: model, section: section, theme: theme)
                 ForEach(Array(section.tracks.enumerated()), id: \.element.id) { index, track in
-                    TrackRow(model: model, track: track, number: index + 1, sourceID: section.sourceID,
-                             dropTargetID: section.sourceID, theme: theme) { model.playLibrary(track, section: section.id) }
+                    TrackRow(model: model, track: track, number: index + 1,
+                             isCurrent: currentID == track.id, isPlaying: playing,
+                             rating: activity.rating(for: track.url),
+                             sourceID: section.sourceID, dropTargetID: section.sourceID,
+                             theme: theme) { model.playLibrary(track, section: section.id) }
                 }
             }
         } else {
             ForEach(Array(model.libraryEntries.enumerated()), id: \.element.id) { index, entry in
-                TrackRow(model: model, track: entry.track, number: index + 1, sourceID: entry.sourceID,
-                         dropTargetID: nil, libraryReorder: true, theme: theme) { model.playLibrary(entry.track) }
+                TrackRow(model: model, track: entry.track, number: index + 1,
+                         isCurrent: currentID == entry.track.id, isPlaying: playing,
+                         rating: activity.rating(for: entry.track.url),
+                         sourceID: entry.sourceID, dropTargetID: nil, libraryReorder: true,
+                         theme: theme) { model.playLibrary(entry.track) }
             }
         }
     }
@@ -78,7 +95,7 @@ struct TrackTable: View {
             .overlay(alignment: .top) {
                 if endTargeted { Rectangle().fill(theme.accent).frame(height: 2).allowsHitTesting(false) }
             }
-            .onDrop(of: TrackDropDelegate.types, delegate: TrackDropDelegate(model: model, playlistID: library ? nil : model.selectedID,
+            .onDrop(of: TrackDropDelegate.types, delegate: TrackDropDelegate(model: model, playlistID: library ? nil : model.selected?.id,
                                                                               libraryReorder: flatLibrary, targeted: $endTargeted))
     }
 
@@ -99,7 +116,7 @@ struct TrackTable: View {
 /// Заголовок раздела в режиме «По плейлистам»; в него можно бросить трек (кроме папок).
 @MainActor
 private struct SectionHeader: View {
-    @ObservedObject var model: PlayerModel
+    let model: PlayerModel
     let section: LibrarySection
     let theme: PlayerTheme
     @State private var targeted = false

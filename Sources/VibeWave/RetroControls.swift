@@ -7,30 +7,36 @@ struct RetroBevel: View {
     let theme: PlayerTheme
     var sunken = false
     var body: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width
-            let height = geometry.size.height
-            Path { path in
-                path.move(to: CGPoint(x: 0.5, y: height - 0.5))
-                path.addLine(to: CGPoint(x: 0.5, y: 0.5))
-                path.addLine(to: CGPoint(x: width - 0.5, y: 0.5))
-            }.stroke(sunken ? theme.shadow : theme.highlight, lineWidth: 1)
-            Path { path in
-                path.move(to: CGPoint(x: 0.5, y: height - 0.5))
-                path.addLine(to: CGPoint(x: width - 0.5, y: height - 0.5))
-                path.addLine(to: CGPoint(x: width - 0.5, y: 0.5))
-            }.stroke(sunken ? theme.highlight : theme.edge, lineWidth: 1)
-            Path { path in
-                path.move(to: CGPoint(x: 1.5, y: height - 1.5))
-                path.addLine(to: CGPoint(x: 1.5, y: 1.5))
-                path.addLine(to: CGPoint(x: width - 1.5, y: 1.5))
-            }.stroke(sunken ? theme.edge : theme.panel, lineWidth: 1)
-            Path { path in
-                path.move(to: CGPoint(x: 1.5, y: height - 1.5))
-                path.addLine(to: CGPoint(x: width - 1.5, y: height - 1.5))
-                path.addLine(to: CGPoint(x: width - 1.5, y: 1.5))
-            }.stroke(sunken ? theme.panel : theme.shadow, lineWidth: 1)
-        }.allowsHitTesting(false)
+        Canvas { canvas, size in
+            let width = size.width
+            let height = size.height
+            guard width >= 2, height >= 2 else { return }
+
+            var outerTopLeft = Path()
+            outerTopLeft.move(to: CGPoint(x: 0.5, y: height - 0.5))
+            outerTopLeft.addLine(to: CGPoint(x: 0.5, y: 0.5))
+            outerTopLeft.addLine(to: CGPoint(x: width - 0.5, y: 0.5))
+            canvas.stroke(outerTopLeft, with: .color(sunken ? theme.shadow : theme.highlight), lineWidth: 1)
+
+            var outerBottomRight = Path()
+            outerBottomRight.move(to: CGPoint(x: 0.5, y: height - 0.5))
+            outerBottomRight.addLine(to: CGPoint(x: width - 0.5, y: height - 0.5))
+            outerBottomRight.addLine(to: CGPoint(x: width - 0.5, y: 0.5))
+            canvas.stroke(outerBottomRight, with: .color(sunken ? theme.highlight : theme.edge), lineWidth: 1)
+
+            var innerTopLeft = Path()
+            innerTopLeft.move(to: CGPoint(x: 1.5, y: height - 1.5))
+            innerTopLeft.addLine(to: CGPoint(x: 1.5, y: 1.5))
+            innerTopLeft.addLine(to: CGPoint(x: width - 1.5, y: 1.5))
+            canvas.stroke(innerTopLeft, with: .color(sunken ? theme.edge : theme.panel), lineWidth: 1)
+
+            var innerBottomRight = Path()
+            innerBottomRight.move(to: CGPoint(x: 1.5, y: height - 1.5))
+            innerBottomRight.addLine(to: CGPoint(x: width - 1.5, y: height - 1.5))
+            innerBottomRight.addLine(to: CGPoint(x: width - 1.5, y: 1.5))
+            canvas.stroke(innerBottomRight, with: .color(sunken ? theme.panel : theme.shadow), lineWidth: 1)
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -80,6 +86,9 @@ struct RetroSlider: View {
     @Binding var value: Double
     var range: ClosedRange<Double> = 0...1
     let theme: PlayerTheme
+    var onEditingChanged: ((Bool) -> Void)? = nil
+    var doubleTapValue: Double? = nil
+    @State private var dragging = false
     @Environment(\.isEnabled) private var enabled
 
     private var fraction: Double {
@@ -89,6 +98,7 @@ struct RetroSlider: View {
     var body: some View {
         GeometryReader { geometry in
             let travel = max(1, geometry.size.width - 14)
+            let minDistance: CGFloat = doubleTapValue == nil ? 0 : 2
             ZStack(alignment: .leading) {
                 Rectangle().fill(theme.panel).frame(height: 5).retroBevel(theme, sunken: true)
                 Rectangle().fill(theme.panel).frame(width: 14, height: 22)
@@ -98,10 +108,28 @@ struct RetroSlider: View {
             }
             .frame(height: geometry.size.height)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { event in
-                guard enabled else { return }
-                let progress = min(1, max(0, (event.location.x - 7) / travel))
-                value = range.lowerBound + progress * (range.upperBound - range.lowerBound)
+            .gesture(DragGesture(minimumDistance: minDistance)
+                .onChanged { event in
+                    guard enabled else { return }
+                    if !dragging {
+                        dragging = true
+                        onEditingChanged?(true)
+                    }
+                    let progress = min(1, max(0, (event.location.x - 7) / travel))
+                    value = range.lowerBound + progress * (range.upperBound - range.lowerBound)
+                }
+                .onEnded { event in
+                    guard enabled else { return }
+                    let progress = min(1, max(0, (event.location.x - 7) / travel))
+                    value = range.lowerBound + progress * (range.upperBound - range.lowerBound)
+                    if dragging {
+                        dragging = false
+                        onEditingChanged?(false)
+                    }
+                })
+            .simultaneousGesture(TapGesture(count: 2).onEnded {
+                guard enabled, let reset = doubleTapValue else { return }
+                value = min(range.upperBound, max(range.lowerBound, reset))
             })
         }
         .frame(height: 24)
@@ -163,7 +191,7 @@ struct RetroVerticalSlider: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { event in
+            .gesture(DragGesture(minimumDistance: 2).onChanged { event in
                 guard enabled else { return }
                 let progress = 1 - min(1, max(0, (event.location.y - thumb / 2) / travel))
                 set(range.lowerBound + progress * (range.upperBound - range.lowerBound))
@@ -206,7 +234,7 @@ struct RetroMenuButton: View {
     let title: String
     let items: () -> [Item]
     var showsDisclosure = false
-    @State private var anchor = MenuAnchor()
+    @StateObject private var anchor = MenuAnchor()
 
     var body: some View {
         Button { anchor.popUp(items()) } label: {
@@ -223,7 +251,7 @@ struct RetroMenuButton: View {
 }
 
 @MainActor
-final class MenuAnchor {
+final class MenuAnchor: ObservableObject {
     weak var view: NSView?
 
     func popUp(_ items: [RetroMenuButton.Item]) {
@@ -248,7 +276,9 @@ private struct MenuAnchorView: NSViewRepresentable {
         anchor.view = view
         return view
     }
-    func updateNSView(_ view: NSView, context: Context) { anchor.view = view }
+    func updateNSView(_ view: NSView, context: Context) {
+        if anchor.view !== view { anchor.view = view }
+    }
 }
 
 private final class ClosureMenuItem: NSMenuItem {

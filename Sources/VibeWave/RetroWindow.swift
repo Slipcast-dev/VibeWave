@@ -64,8 +64,8 @@ struct RetroWindowTitleBar: NSViewRepresentable {
     let strings: Strings
     func makeNSView(context: Context) -> RetroCaptionView { RetroCaptionView(theme: theme, strings: strings) }
     func updateNSView(_ view: RetroCaptionView, context: Context) {
-        view.theme = theme
-        view.strings = strings
+        if view.theme != theme { view.theme = theme }
+        if view.strings.titleBar != strings.titleBar { view.strings = strings }
     }
 }
 

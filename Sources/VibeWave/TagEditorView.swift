@@ -24,6 +24,7 @@ struct TagEditorView: View {
     @State private var total = 0
     @State private var message: String?
     @State private var confirmingSave = false
+    @State private var artworkTask: Task<Void, Never>?
     @ObservedObject private var preferences = SettingsPreferences.shared
     private var s: Strings { languages.strings }
 
@@ -39,9 +40,9 @@ struct TagEditorView: View {
         tracks.filter { selected.contains($0.id) && !failed.contains($0.id) && (tracks.count == 1 || isWritable($0)) }
     }
 
-    private var canWrite: Bool { selection.contains(where: isWritable) }
-
     var body: some View {
+        let currentSelection = selection
+        let writable = currentSelection.contains(where: isWritable)
         RetroDialog(title: tracks.count == 1 ? s.trackInfo : s.batchTags) {
             VStack(alignment: .leading, spacing: 10) {
                 if tracks.count == 1, let track = tracks.first {
@@ -63,7 +64,9 @@ struct TagEditorView: View {
 
                 HStack(alignment: .top, spacing: 16) {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(AudioTagField.allCases) { field in fieldRow(field) }
+                        ForEach(AudioTagField.allCases) { field in
+                            fieldRow(field, selection: currentSelection, canWrite: writable)
+                        }
                     }
                     VStack(spacing: 6) {
                         if let preview = preview {
@@ -73,16 +76,16 @@ struct TagEditorView: View {
                             Image(systemName: "photo").font(.system(size: 32)).foregroundColor(.secondary)
                                 .frame(width: 104, height: 104).accessibilityLabel(s.trackArtwork)
                         }
-                        if canWrite {
+                        if writable {
                             Button(s.chooseArtwork) { chooseArtwork() }
                             Button(s.removeArtwork) { preview = nil; edits.artwork = .remove }
                         }
                     }
                     .frame(minWidth: 125)
                 }
-                .disabled(reading || job != nil || selection.isEmpty)
+                .disabled(reading || job != nil || currentSelection.isEmpty)
 
-                if canWrite { Text(s.tagEditHelp).font(.caption).foregroundColor(.secondary) }
+                if writable { Text(s.tagEditHelp).font(.caption).foregroundColor(.secondary) }
                 if tracks.contains(where: { AudioFormat(url: $0.url)?.readsTags == true && !isWritable($0) }) {
                     Text(s.tagsViewOnly).font(.caption).foregroundColor(.secondary)
                 }
@@ -101,13 +104,14 @@ struct TagEditorView: View {
                     .keyboardShortcut(.cancelAction)
                     Button(s.save) { if preferences.confirmTagEdits { confirmingSave = true } else { save() } }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(reading || readingArtwork || job != nil || edits.isEmpty || !canWrite)
+                        .disabled(reading || readingArtwork || job != nil || edits.isEmpty || !writable)
                 }
             }
         }
         .frame(width: 620)
         .interactiveDismissDisabled(job != nil)
         .task { await load() }
+        .onDisappear { artworkTask?.cancel() }
         .alert(languages.language == .ru ? "Записать изменения в файлы?" : "Write changes to the files?",
                isPresented: $confirmingSave) {
             Button(s.cancel, role: .cancel) {}
@@ -115,7 +119,7 @@ struct TagEditorView: View {
         }
     }
 
-    private func fieldRow(_ field: AudioTagField) -> some View {
+    private func fieldRow(_ field: AudioTagField, selection: [Track], canWrite: Bool) -> some View {
         let values = Set(selection.map { loaded[$0.id]?[field] ?? "" })
         let mixed = values.count > 1
         let baseline = values.count == 1 ? values.first ?? "" : ""
@@ -163,17 +167,20 @@ struct TagEditorView: View {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.jpeg, .png]
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        artworkTask?.cancel()
         readingArtwork = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            let artwork = try? TrackTagAccess.importArtwork(url)
-            let thumbnail = artwork.flatMap { TrackTagAccess.thumbnail($0.data) }
-            DispatchQueue.main.async {
-                readingArtwork = false
-                guard let artwork = artwork, let thumbnail = thumbnail else { message = s.artworkInvalid; return }
-                message = nil
-                preview = NSImage(cgImage: thumbnail, size: .zero)
-                edits.artwork = .replace(artwork)
-            }
+        artworkTask = Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> (AudioArtwork, CGImage)? in
+                guard let artwork = try? TrackTagAccess.importArtwork(url),
+                      let thumbnail = TrackTagAccess.thumbnail(artwork.data) else { return nil }
+                return (artwork, thumbnail)
+            }.value
+            guard !Task.isCancelled else { return }
+            readingArtwork = false
+            guard let (artwork, thumbnail) = result else { message = s.artworkInvalid; return }
+            message = nil
+            preview = NSImage(cgImage: thumbnail, size: .zero)
+            edits.artwork = .replace(artwork)
         }
     }
 

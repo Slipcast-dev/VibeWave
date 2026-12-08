@@ -11,3 +11,4 @@ xcuserdata/
 .env.*
 !.env.example
 .release/
+HANDOFF.md

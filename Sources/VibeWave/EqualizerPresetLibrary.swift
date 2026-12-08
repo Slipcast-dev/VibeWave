@@ -81,6 +81,7 @@ final class EqualizerPresetLibrary: ObservableObject {
     private func save(_ updated: [UserEqualizerPreset]) throws {
         guard !loadFailed else { throw UserEqualizerPresetError.invalidLibrary }
         let data = try JSONEncoder().encode(updated)
+        guard data.count <= Self.maximumLibrarySize else { throw UserEqualizerPresetError.libraryFull }
         defaults.set(data, forKey: Self.defaultsKey)
         presets = updated
     }

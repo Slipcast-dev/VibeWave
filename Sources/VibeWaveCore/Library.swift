@@ -83,7 +83,15 @@ public struct MusicFolder: Codable, Identifiable, Equatable, Sendable {
         let present = Set(files.map(\.standardizedFileURL))
         let kept = tracks.filter { present.contains($0.url.standardizedFileURL) }
         var seen = Set(kept.map { $0.url.standardizedFileURL })
-        tracks = kept + added.filter { present.contains($0.url.standardizedFileURL) && seen.insert($0.url.standardizedFileURL).inserted }
+        let addedByURL = Dictionary(added.map { ($0.url.standardizedFileURL, $0) }, uniquingKeysWith: { first, _ in first })
+        var appended: [Track] = []
+        for file in files {
+            let key = file.standardizedFileURL
+            if seen.insert(key).inserted, let track = addedByURL[key] {
+                appended.append(track)
+            }
+        }
+        tracks = kept + appended
     }
 }
 
@@ -136,9 +144,10 @@ public struct LibraryStore: Sendable {
 
     /// Первый значимый символ отличает старый формат (массив) от снимка: JSON разбирается один раз.
     static func decode(_ data: Data) throws -> LibrarySnapshot {
-        let first = data.first { !(" \t\r\n".utf8.contains($0)) }
-        if first == UInt8(ascii: "[") { return LibrarySnapshot(playlists: try JSONDecoder().decode([Playlist].self, from: data)) }
-        return try JSONDecoder().decode(LibrarySnapshot.self, from: data)
+        let payload = data.starts(with: [0xEF, 0xBB, 0xBF]) ? Data(data.dropFirst(3)) : data
+        let first = payload.first { !(" \t\r\n".utf8.contains($0)) }
+        if first == UInt8(ascii: "[") { return LibrarySnapshot(playlists: try JSONDecoder().decode([Playlist].self, from: payload)) }
+        return try JSONDecoder().decode(LibrarySnapshot.self, from: payload)
     }
 
     public func load() throws -> [Playlist] { try loadSnapshot().playlists }
@@ -166,7 +175,13 @@ public struct LibraryStore: Sendable {
     /// Основной файл восстанавливается из копии, чтобы следующий запуск прошёл штатно.
     public func recoverFromDamage(now: Date = Date()) throws -> Recovery {
         let stamp = ISO8601DateFormatter().string(from: now).replacingOccurrences(of: ":", with: "-")
-        let damaged = url.deletingPathExtension().appendingPathExtension("damaged-\(stamp).json")
+        let base = url.deletingPathExtension()
+        var damaged = base.appendingPathExtension("damaged-\(stamp).json")
+        var suffix = 1
+        while FileManager.default.fileExists(atPath: damaged.path) {
+            damaged = base.appendingPathExtension("damaged-\(stamp)-\(suffix).json")
+            suffix += 1
+        }
         try FileManager.default.moveItem(at: url, to: damaged)
         guard let data = try? Data(contentsOf: backupURL), let snapshot = try? Self.decode(data) else {
             return Recovery(damagedCopy: damaged, snapshot: nil)

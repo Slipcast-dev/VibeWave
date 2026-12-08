@@ -121,7 +121,7 @@ final class AudioTransitionStream: AudioChunkProducer, @unchecked Sendable {
         }
     }
 
-    private let plan: AudioStreamPlan
+    private var plan: AudioStreamPlan
     private let resolved: URL
     private let start: AVAudioFramePosition
     private var current: Source?
@@ -137,6 +137,24 @@ final class AudioTransitionStream: AudioChunkProducer, @unchecked Sendable {
         resolved = url
         self.start = start
         pending = plan.upcoming
+    }
+
+    /// Обновляет будущую очередь и настройки без перезапуска текущего декодера,
+    /// пока переход к следующему треку ещё не начат.
+    func update(plan newPlan: AudioStreamPlan) {
+        guard !exhausted else { return }
+        plan = newPlan
+        if mixed == 0 {
+            if let next = next, newPlan.upcoming.first?.track.id != next.item.track.id {
+                self.next = nil
+                overlap = 0
+            }
+            if next == nil {
+                pending = newPlan.upcoming
+            } else {
+                pending = Array(newPlan.upcoming.dropFirst())
+            }
+        }
     }
 
     /// Когда UI догнал уже запланированную границу, пополняем список с учётом
@@ -162,12 +180,53 @@ final class AudioTransitionStream: AudioChunkProducer, @unchecked Sendable {
         var chunks: [Chunk] = []
         while chunks.count < maximum && !exhausted, let source = current {
             prepareNext(for: source)
-            let inFade = overlap > 0 && source.remaining <= overlap - mixed
-            let available = inFade ? overlap - mixed : source.remaining - overlap
-            let requested = AVAudioFrameCount(min(4096, max(0, available)))
-            guard requested > 0 else { exhausted = true; break }
+            let remainingOverlap = max(0, overlap - mixed)
+            let inFade = overlap > 0 && (source.remaining <= remainingOverlap || mixed > 0)
+            let available: AVAudioFramePosition
+            if inFade {
+                available = remainingOverlap
+            } else {
+                available = max(0, source.remaining - overlap)
+            }
+            let requested = AVAudioFrameCount(min(4096, available))
+            if requested == 0 {
+                if let incoming = next {
+                    ordinal += 1
+                    let boundary = AudioStreamBoundary(item: incoming.item, url: incoming.url, info: incoming.info,
+                                                       consumed: incoming.file.framePosition, ordinal: ordinal)
+                    current = incoming
+                    next = nil
+                    overlap = 0
+                    mixed = 0
+                    if let last = chunks.popLast() {
+                        chunks.append(Chunk(buffer: last.buffer, boundary: last.boundary ?? boundary))
+                    } else if let empty = AVAudioPCMBuffer(pcmFormat: incoming.file.processingFormat, frameCapacity: 1) {
+                        empty.frameLength = 0
+                        chunks.append(Chunk(buffer: empty, boundary: boundary))
+                    }
+                    continue
+                }
+                exhausted = true
+                break
+            }
             let buffer = try source.read(requested)
-            guard buffer.frameLength > 0 else { exhausted = true; break }
+            guard buffer.frameLength > 0 else {
+                if let incoming = next {
+                    ordinal += 1
+                    let boundary = AudioStreamBoundary(item: incoming.item, url: incoming.url, info: incoming.info,
+                                                       consumed: incoming.file.framePosition, ordinal: ordinal)
+                    current = incoming
+                    next = nil
+                    overlap = 0
+                    mixed = 0
+                    if let last = chunks.popLast() {
+                        chunks.append(Chunk(buffer: last.buffer, boundary: last.boundary ?? boundary))
+                    }
+                    continue
+                }
+                exhausted = true
+                break
+            }
             if inFade, let incoming = next {
                 let head = try incoming.read(buffer.frameLength)
                 blend(buffer, from: head, outgoingGain: source.factor, incomingGain: incoming.factor)
@@ -175,7 +234,7 @@ final class AudioTransitionStream: AudioChunkProducer, @unchecked Sendable {
             } else {
                 scale(buffer, by: source.factor)
             }
-            let finished = source.remaining == 0 || buffer.frameLength < requested
+            let finished = source.remaining == 0 || buffer.frameLength < requested || (inFade && mixed >= overlap)
             var boundary: AudioStreamBoundary?
             if finished, let incoming = next {
                 ordinal += 1
@@ -195,6 +254,9 @@ final class AudioTransitionStream: AudioChunkProducer, @unchecked Sendable {
 
     private func prepareNext(for source: Source) {
         guard next == nil, let item = pending.first else { return }
+        let rate = source.file.processingFormat.sampleRate
+        let prepareWindow = AVAudioFramePosition(max(5.0, plan.options.crossfade + 5.0) * rate)
+        guard source.remaining <= prepareWindow else { return }
         pending.removeFirst()
         guard let incoming = try? Source(item: item, resolved: nil, options: plan.options, equalizer: plan.equalizer),
               incoming.file.processingFormat.isEqual(source.file.processingFormat) else {
@@ -213,7 +275,7 @@ final class AudioTransitionStream: AudioChunkProducer, @unchecked Sendable {
             return
         }
         if canMix {
-            let requested = AVAudioFramePosition(seconds * source.file.processingFormat.sampleRate)
+            let requested = AVAudioFramePosition(seconds * rate)
             overlap = min(requested, source.file.length / 2, incoming.file.length / 2, source.remaining)
         }
         next = incoming

@@ -23,7 +23,8 @@ extension PlayerModel {
     func deletePlaylist(_ id: UUID) {
         playlists.removeAll { $0.id == id }
         if selectedID == id { selectedID = nil }
-        refreshPlaybackQueue()
+        if let current = current, playbackTracks?.contains(where: { $0.id == current.id }) != true { stop() }
+        else { refreshPlaybackQueue() }
         save()
     }
 

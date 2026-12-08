@@ -19,6 +19,7 @@ final class LanguageSettings: ObservableObject {
     var language: AppLanguage { preference.resolve(systemLanguages: systemLanguages) }
     var systemLanguage: AppLanguage { LanguagePreference.system.resolve(systemLanguages: systemLanguages) }
     var strings: Strings { .for(language) }
+    func text(_ ru: String, _ en: String) -> String { language == .ru ? ru : en }
 
     private let defaults: UserDefaults
     private var observer: NSObjectProtocol?
@@ -32,5 +33,9 @@ final class LanguageSettings: ObservableObject {
             let languages = Locale.preferredLanguages
             DispatchQueue.main.async { [weak self] in self?.systemLanguages = languages }
         }
+    }
+
+    deinit {
+        if let observer = observer { NotificationCenter.default.removeObserver(observer) }
     }
 }

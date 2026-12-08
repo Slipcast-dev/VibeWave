@@ -80,9 +80,10 @@ public struct ListeningSession {
 
     public mutating func sample(position: TimeInterval, time: TimeInterval, duration: TimeInterval,
                                 threshold: TimeInterval) -> Bool {
-        guard !recorded, let previous = lastPosition, let previousTime = lastTime else { return false }
+        guard !recorded, let previous = lastPosition, let previousTime = lastTime,
+              position.isFinite, time.isFinite, duration.isFinite, duration > 0,
+              threshold.isFinite, threshold >= 0 else { return false }
         resume(at: position, time: time)
-        guard position.isFinite, duration.isFinite, duration > 0 else { return false }
         listened += max(0, min(position - previous, time - previousTime))
         guard listened >= min(threshold, duration / 2) else { return false }
         recorded = true

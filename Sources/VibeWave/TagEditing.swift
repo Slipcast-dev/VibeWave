@@ -45,15 +45,28 @@ enum TrackTagAccess {
         let input = try FileHandle(forReadingFrom: url)
         defer { try? input.close() }
         guard let data = try input.read(upToCount: AudioArtwork.maximumSize + 1),
-              data.count <= AudioArtwork.maximumSize,
-              let image = CGImageSourceCreateWithData(data as CFData, nil),
+              !data.isEmpty, data.count <= AudioArtwork.maximumSize else {
+            throw AudioMetadataFile.Failure.tooLarge
+        }
+        guard let image = CGImageSourceCreateWithData(data as CFData, nil),
               let identifier = CGImageSourceGetType(image),
-              let type = UTType(identifier as String), type == .jpeg || type == .png,
-              let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any],
+              let type = UTType(identifier as String), type == .jpeg || type == .png else {
+            throw AudioMetadataFile.Failure.unsupportedLayout
+        }
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              (1...8192).contains(width), (1...8192).contains(height), width * height <= 25_000_000,
-              thumbnail(data) != nil else { throw AudioMetadataFile.Failure.tooLarge }
+              (1...8192).contains(width), (1...8192).contains(height), width * height <= 25_000_000 else {
+            throw AudioMetadataFile.Failure.tooLarge
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 160
+        ]
+        guard CGImageSourceCreateThumbnailAtIndex(image, 0, thumbOptions as CFDictionary) != nil else {
+            throw AudioMetadataFile.Failure.damaged
+        }
         return AudioArtwork(data: data, mime: type == .jpeg ? "image/jpeg" : "image/png",
                             width: UInt32(width), height: UInt32(height))
     }
@@ -91,13 +104,15 @@ extension PlayerModel {
     /// Все операции в пакете идут по одной. Отмена действует между файлами,
     /// поэтому успешные записи остаются сохранёнными даже при частичной ошибке.
     func writeTags(_ edit: AudioTagEdit, tracks: [Track], job: ImportJob,
-                   progress: @escaping (Int) -> Void, completion: @escaping ([String], Int) -> Void) {
+                   progress: @escaping @MainActor @Sendable (Int) -> Void,
+                   completion: @escaping @MainActor @Sendable ([String], Int) -> Void) {
         writeTagEdits(tracks.map { ($0, edit) }, job: job, progress: progress, completion: completion)
     }
 
     func writeTagEdits(_ edits: [(Track, AudioTagEdit)], job: ImportJob,
                        validate: @escaping @Sendable (Track, URL) throws -> Void = { _, _ in },
-                       progress: @escaping (Int) -> Void, completion: @escaping ([String], Int) -> Void) {
+                       progress: @escaping @MainActor @Sendable (Int) -> Void,
+                       completion: @escaping @MainActor @Sendable ([String], Int) -> Void) {
         let edits = edits.filter { !$0.1.isEmpty }
         guard !writingTags, !edits.isEmpty else { completion([], 0); return }
         writingTags = true
@@ -150,14 +165,37 @@ extension PlayerModel {
             guard let update = byPath[track.url.standardizedFileURL] else { return track }
             var changed = track
             changed.url = update.url
-            changed.bookmark = update.bookmark
+            if let bookmark = update.bookmark { changed.bookmark = bookmark }
             if let title = update.title { changed.title = title }
             return changed
         }
-        for index in playlists.indices { playlists[index].tracks = playlists[index].tracks.map(refresh) }
-        for index in folders.indices { folders[index].tracks = folders[index].tracks.map(refresh) }
-        openTracks = openTracks.map(refresh)
+        suppressQueryScheduling = true
+        var updatedPlaylists = playlists
+        var playlistsChanged = false
+        for index in updatedPlaylists.indices {
+            let mapped = updatedPlaylists[index].tracks.map(refresh)
+            if mapped != updatedPlaylists[index].tracks {
+                updatedPlaylists[index].tracks = mapped
+                playlistsChanged = true
+            }
+        }
+        if playlistsChanged { playlists = updatedPlaylists }
+
+        var updatedFolders = folders
+        var foldersChanged = false
+        for index in updatedFolders.indices {
+            let mapped = updatedFolders[index].tracks.map(refresh)
+            if mapped != updatedFolders[index].tracks {
+                updatedFolders[index].tracks = mapped
+                foldersChanged = true
+            }
+        }
+        if foldersChanged { folders = updatedFolders }
+
+        let mappedOpen = openTracks.map(refresh)
+        if mappedOpen != openTracks { openTracks = mappedOpen }
         if let current = current { self.current = refresh(current) }
+        suppressQueryScheduling = false
         invalidateQueryTags(for: updates.flatMap { [$0.track.url, $0.url] })
         refreshPlaybackQueue()
         save()

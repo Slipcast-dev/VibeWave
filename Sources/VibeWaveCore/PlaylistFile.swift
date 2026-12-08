@@ -57,10 +57,14 @@ public enum PlaylistFile {
     private static let maximumBytes = 8 * 1024 * 1024
 
     public static func read(_ url: URL, legacyEncoding: PlaylistFileEncoding) throws -> [Entry] {
-        guard let format = PlaylistFileFormat(url: url) else { throw Failure.invalidFormat }
+        guard let format = PlaylistFileFormat(url: url), MusicFiles.isRegularFile(url) else { throw Failure.invalidFormat }
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
-        let data = try file.read(upToCount: maximumBytes + 1) ?? Data()
+        var data = Data()
+        let limit = maximumBytes + 1
+        while data.count < limit, let chunk = try file.read(upToCount: limit - data.count), !chunk.isEmpty {
+            data.append(chunk)
+        }
         return try decode(data, format: format, legacyEncoding: legacyEncoding)
     }
 
@@ -126,14 +130,16 @@ public enum PlaylistFile {
         let path = entry.path
         let trimmed = path.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
-        if let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() {
+        if trimmed.contains("://") || trimmed.lowercased().hasPrefix("file:"),
+           let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() {
             if scheme == "file" {
                 guard url.isFileURL, ["", "localhost"].contains(url.host?.lowercased() ?? "") else { return nil }
                 return url.standardizedFileURL
             }
             return nil
         }
-        guard !trimmed.hasPrefix("\\\\"), !trimmed.hasPrefix("//") else { return nil }
+        let normalized = trimmed.replacingOccurrences(of: "\\", with: "/")
+        guard !normalized.hasPrefix("//") else { return nil }
 
         let folder = playlist.deletingLastPathComponent()
         func resolve(_ value: String) -> URL {
@@ -143,7 +149,7 @@ public enum PlaylistFile {
         if FileManager.default.fileExists(atPath: literal.path) { return literal }
         let clean = resolve(trimmed)
         if FileManager.default.fileExists(atPath: clean.path) { return clean }
-        return resolve(trimmed.replacingOccurrences(of: "\\", with: "/"))
+        return resolve(normalized)
     }
 
     /// Путь считается от папки назначения. Префикс ./ отличает имена,

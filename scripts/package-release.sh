@@ -14,6 +14,7 @@
 set -euo pipefail
 cd "${0:A:h}/.."
 version="$(<VERSION)"
+[[ "$version" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]] || { print -u2 'Некорректный VERSION'; exit 1; }
 app_dir="$PWD/dist/VibeWave.app"
 [[ -d "$app_dir" ]] || { print -u2 'Сначала запустите scripts/build-app.sh'; exit 1; }
 built_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app_dir/Contents/Info.plist")"
@@ -53,17 +54,17 @@ hdiutil verify -quiet "$output_dir/$base.dmg"
 
 # PKG: установка в /Applications. Перемещение пакета отключено, чтобы установщик
 # не обновлял вместо этого другую копию VibeWave, найденную в другом месте диска.
-# После установки приложение передаётся пользователю, вошедшему в систему: тогда автообновление
-# заменяет его без пароля администратора.
+# Приложение остаётся во владении root:admin без прав записи для обычных пользователей;
+# при автообновлении macOS запросит пароль администратора.
 pkg_root="$work/pkg"
 mkdir -p "$pkg_root" "$work/pkg-scripts"
 ditto "$app_dir" "$pkg_root/VibeWave.app"
 cat > "$work/pkg-scripts/postinstall" <<'SH'
 #!/bin/sh
 app="${3%/}/Applications/VibeWave.app"
-user=$(/usr/bin/stat -f %Su /dev/console)
-if [ -d "$app" ] && [ -n "$user" ] && [ "$user" != "root" ]; then
-    /usr/sbin/chown -R "$user" "$app"
+if [ -d "$app" ] && [ ! -L "$app" ]; then
+    /usr/sbin/chown -R root:admin "$app"
+    /bin/chmod -R go-w "$app"
 fi
 exit 0
 SH

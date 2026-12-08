@@ -96,6 +96,8 @@ extension PlayerModel {
 
     func exportPlaylist(_ playlist: Playlist, to destination: URL, options: PlaylistFileOptions) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let scoped = destination.startAccessingSecurityScopedResource()
+            defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
             do {
                 let data = try PlaylistFile.encode(playlist.tracks, destination: destination, options: options)
                 try data.write(to: destination, options: .atomic)
@@ -152,7 +154,9 @@ private final class PlaylistExportDialog: NSObject {
     }
 
     @objc private func changeFormat() {
-        options.format = PlaylistFileFormat.allCases[formatPicker.indexOfSelectedItem]
+        let index = formatPicker.indexOfSelectedItem
+        guard PlaylistFileFormat.allCases.indices.contains(index) else { return }
+        options.format = PlaylistFileFormat.allCases[index]
         panel.allowedContentTypes = [options.format.contentType]
         let currentName = panel.nameFieldStringValue as NSString
         if currentName.pathExtension.lowercased() != options.format.rawValue {

@@ -108,7 +108,7 @@ struct PlaybackSettingsView: View {
             .disabled(!model.shuffleEnabled && model.repeatMode == .off)
         }
         .padding(20)
-        .frame(width: 360)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 

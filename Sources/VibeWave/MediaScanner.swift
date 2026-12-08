@@ -80,12 +80,17 @@ enum MediaScanner {
         let counter = Counter()
         progress(0, urls.count)
         results.withUnsafeMutableBufferPointer { buffer in
-            // Каждый поток пишет только в свою ячейку буфера.
+            // Ограничиваем число одновременных потоков, чтобы не исчерпать лимит файловых дескрипторов.
+            let workers = max(1, min(8, ProcessInfo.processInfo.activeProcessorCount, urls.count))
+            let nextIndex = Counter()
             let slots = buffer
-            DispatchQueue.concurrentPerform(iterations: urls.count) { index in
-                guard !job.isCancelled else { return }
-                slots[index] = probe(urls[index])
-                progress(counter.increment(), urls.count)
+            DispatchQueue.concurrentPerform(iterations: workers) { _ in
+                while !job.isCancelled {
+                    let index = nextIndex.increment() - 1
+                    guard index < urls.count else { break }
+                    slots[index] = probe(urls[index])
+                    progress(counter.increment(), urls.count)
+                }
             }
         }
         if job.isCancelled { throw CancellationError() }
@@ -129,12 +134,15 @@ enum MediaScanner {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
-            let audio = try AudioDecoding.open(url)
-            let rate = audio.processingFormat.sampleRate
+            let duration: TimeInterval = try {
+                let audio = try AudioDecoding.open(url)
+                let rate = audio.processingFormat.sampleRate
+                return rate > 0 ? Double(audio.length) / rate : 0
+            }()
             // В локальной сборке без App Sandbox app-scope key может отсутствовать:
             // необязательная закладка не должна отклонять исправную музыку.
             let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
-            var track = Track(url: url, duration: rate > 0 ? Double(audio.length) / rate : 0, bookmark: bookmark)
+            var track = Track(url: url, duration: duration, bookmark: bookmark)
             if let title = try? AudioMetadataFile.read(url, includeArtwork: false).fields[.title], !title.isEmpty {
                 track.title = title
             }

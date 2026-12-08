@@ -6,12 +6,19 @@ public struct AppVersion: Comparable, CustomStringConvertible, Sendable {
     public let parts: [Int]
 
     public init?(_ string: String) {
-        let core = string.trimmingCharacters(in: .whitespaces)
-            .drop(while: { $0 == "v" || $0 == "V" })
-            .split(whereSeparator: { $0 == "-" || $0 == "+" }).first.map(String.init) ?? ""
-        let numbers = core.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
-        guard !numbers.isEmpty, numbers.count <= 4, numbers.allSatisfy({ ($0 ?? -1) >= 0 }) else { return nil }
-        parts = numbers.map { $0! }
+        let trimmed = string.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, !trimmed.contains("/"), !trimmed.contains("\\"), !trimmed.contains("..") else { return nil }
+        let stripped = (trimmed.first == "v" || trimmed.first == "V") ? trimmed.dropFirst() : trimmed[...]
+        let core = stripped.split(whereSeparator: { $0 == "-" || $0 == "+" }, maxSplits: 1).first.map(String.init) ?? ""
+        let rawParts = core.split(separator: ".", omittingEmptySubsequences: false)
+        guard !rawParts.isEmpty, rawParts.count <= 4 else { return nil }
+        var parsed: [Int] = []
+        parsed.reserveCapacity(rawParts.count)
+        for part in rawParts {
+            guard !part.isEmpty, part.allSatisfy({ $0 >= "0" && $0 <= "9" }), let value = Int(part) else { return nil }
+            parsed.append(value)
+        }
+        parts = parsed
     }
 
     public var description: String { parts.map(String.init).joined(separator: ".") }
@@ -92,10 +99,14 @@ public struct UpdateManifest: Codable, Equatable, Sendable {
     /// Обновление предлагается, только если версия новее текущей, система подходит,
     /// а архив скачивается по HTTPS (или из локального файла в проверках).
     public func isOffered(currentVersion: String, systemVersion: OperatingSystemVersion) -> Bool {
+        let isHTTPS = url.scheme?.lowercased() == "https" && !(url.host?.isEmpty ?? true)
         guard let offered = AppVersion(version), let current = AppVersion(currentVersion), current < offered,
               let minimum = AppVersion(minimumSystemVersion),
-              url.scheme == "https" || url.isFileURL else { return false }
-        let system = AppVersion("\(systemVersion.majorVersion).\(systemVersion.minorVersion).\(systemVersion.patchVersion)")!
+              isHTTPS || url.isFileURL else { return false }
+        let major = max(0, systemVersion.majorVersion)
+        let minor = max(0, systemVersion.minorVersion)
+        let patch = max(0, systemVersion.patchVersion)
+        guard let system = AppVersion("\(major).\(minor).\(patch)") else { return false }
         return !(system < minimum)
     }
 

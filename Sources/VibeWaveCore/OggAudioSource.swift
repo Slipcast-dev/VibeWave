@@ -113,32 +113,62 @@ public final class OggAudioSource: AudioPCMSource {
         endGranule = info.lastGranule
         restart(at: info.dataOffset)
         try fillReady()
-        firstGranule = max(0, runStartNominal ?? 0) + info.preSkip
-        length = max(0, endGranule - firstGranule)
+        let baseNominal = max(0, runStartNominal ?? 0)
+        let (first, firstOverflow) = baseNominal.addingReportingOverflow(info.preSkip)
+        guard !firstOverflow, first >= 0 else { throw OggFailure.damaged }
+        firstGranule = first
+        let (span, spanOverflow) = endGranule.subtractingReportingOverflow(firstGranule)
+        guard !spanOverflow else { throw OggFailure.damaged }
+        length = max(0, span)
     }
 
     deinit { AudioConverterDispose(converter) }
+
+    private static let maximumStagingFrames = 4_000_000
 
     public func read(into buffer: AVAudioPCMBuffer, frameCount: AVAudioFrameCount) throws {
         buffer.frameLength = 0
         let wanted = min(Int64(frameCount), Int64(buffer.frameCapacity), length - position)
         guard wanted > 0, let output = buffer.floatChannelData,
               Int(buffer.format.channelCount) == channels else { return }
-        if !positioned { try locate(firstGranule + position) }
+        let (initialTarget, targetOverflow) = firstGranule.addingReportingOverflow(position)
+        guard !targetOverflow else { throw OggFailure.damaged }
+        if !positioned { try locate(initialTarget) }
         positioned = true
         var copied: Int64 = 0
         while copied < wanted {
-            let target = firstGranule + position
-            if readyEnd <= target {
+            let (target, overflow) = firstGranule.addingReportingOverflow(position)
+            guard !overflow else { throw OggFailure.damaged }
+            let end = readyEnd
+            if end <= target {
                 discardReady()
                 guard try fillReady() else { break }
                 continue
             }
-            if readyStart < target { consume(Int(target - readyStart)); continue }
-            let count = Int(min(wanted - copied, readyEnd - target))
+            if readyStart < target {
+                let skip = min(target - readyStart, Int64(readyCount))
+                if skip > 0 { consume(Int(skip)) }
+                continue
+            }
+            if readyStart > target {
+                // Скачок гранулы вперёд: заполняем разрыв тишиной, не выходя за пределы ready.
+                let gap = Int(min(wanted - copied, readyStart - target))
+                if gap > 0 {
+                    for channel in 0..<channels {
+                        (output[channel] + Int(copied)).initialize(repeating: 0, count: gap)
+                    }
+                    copied += Int64(gap)
+                    position += Int64(gap)
+                }
+                continue
+            }
+            let available = min(end - target, Int64(readyCount))
+            let count = Int(min(wanted - copied, available))
+            guard count > 0 else { break }
             for channel in 0..<channels {
                 ready[channel].withUnsafeBufferPointer { source in
-                    (output[channel] + Int(copied)).update(from: source.baseAddress! + readyIndex, count: count)
+                    guard let base = source.baseAddress else { return }
+                    (output[channel] + Int(copied)).update(from: base + readyIndex, count: count)
                 }
             }
             consume(count)
@@ -160,18 +190,25 @@ public final class OggAudioSource: AudioPCMSource {
 
     /// Короткий шаг вперёд дочитывается декодером, дальний переход ищет страницу.
     private func locate(_ target: Int64) throws {
-        if anchored, readyStart <= target, target < readyEnd + Int64(info.sampleRate) * 2 { return }
+        let lookahead = Int64(info.sampleRate) * 2
+        let (maxForward, forwardOverflow) = readyEnd.addingReportingOverflow(lookahead)
+        if anchored, readyStart <= target, !forwardOverflow, target < maxForward { return }
         // RFC 7845 требует не меньше 80 мс; на сложном сигнале CELT сходится к непрерывному
         // декодированию дольше, поэтому для Opus берём 400 мс. Vorbis точен после одного окна.
         var preroll: Int64 = codec == .opus ? 19_200 : Int64(vorbis?.longBlock ?? 8192) / 2
-        while true {
-            let offset = try pageOffset(before: target - preroll)
+        for _ in 0..<16 {
+            let limit = target > preroll ? target - preroll : 0
+            let offset = try pageOffset(before: limit)
             restart(at: offset)
             try fillReady()
             if offset == info.dataOffset { return }
             if !needsEarlierStart && (readyCount == 0 || readyStart <= target) { return }
-            preroll *= 4
+            let (nextPreroll, overflow) = preroll.multipliedReportingOverflow(by: 4)
+            if overflow || nextPreroll > target { break }
+            preroll = nextPreroll
         }
+        restart(at: info.dataOffset)
+        try fillReady()
     }
 
     /// Смещение страницы, следующей за последней страницей с гранулой не больше `limit`.
@@ -232,7 +269,7 @@ public final class OggAudioSource: AudioPCMSource {
             guard let packet = try cursor.next(reader) else {
                 streamEnded = true
                 try drain()
-                appendStaging(anchor: nil, finalPage: true)
+                try appendStaging(anchor: nil, finalPage: true)
                 break
             }
             try decode(packet.data)
@@ -240,9 +277,9 @@ public final class OggAudioSource: AudioPCMSource {
                 streamEnded = true
                 // Задержанные декодером кадры относятся к концу потока.
                 try drain()
-                appendStaging(anchor: packet.granule, finalPage: true)
+                try appendStaging(anchor: packet.granule, finalPage: true)
             } else if let granule = packet.granule {
-                appendStaging(anchor: granule, finalPage: false)
+                try appendStaging(anchor: granule, finalPage: false)
             }
             if readyCount > 0 { return true }
         }
@@ -252,7 +289,7 @@ public final class OggAudioSource: AudioPCMSource {
     /// Первая гранула прогона задаёт позицию PCM назад от конца страницы.
     /// Гранула последней страницы учитывает обрезку конца, поэтому по ней позиция не задаётся:
     /// такой прогон допустим только от начала потока, иначе перемотка начинается раньше.
-    private func appendStaging(anchor: Int64?, finalPage: Bool) {
+    private func appendStaging(anchor: Int64?, finalPage: Bool) throws {
         let count = staging[0].count
         defer {
             stagingNominal = 0
@@ -261,23 +298,39 @@ public final class OggAudioSource: AudioPCMSource {
         guard count > 0 || !anchored else { return }
         if !anchored {
             if let anchor = anchor, !finalPage {
-                readyStart = anchor - Int64(count)
-                runStartNominal = anchor - stagingNominal
+                let (start, startOverflow) = anchor.subtractingReportingOverflow(Int64(count))
+                let (nominal, nominalOverflow) = anchor.subtractingReportingOverflow(stagingNominal)
+                guard !startOverflow, !nominalOverflow else { throw OggFailure.damaged }
+                readyStart = start
+                runStartNominal = nominal
             } else if runFromStart {
-                readyStart = stagingNominal - Int64(count)
+                let (start, startOverflow) = stagingNominal.subtractingReportingOverflow(Int64(count))
+                guard !startOverflow else { throw OggFailure.damaged }
+                readyStart = start
                 runStartNominal = 0
             } else {
                 needsEarlierStart = true
                 return
             }
             anchored = true
-        } else if let anchor = anchor, !finalPage, readyEnd + Int64(count) != anchor {
-            // Расхождение счёта кадров с гранулой: позиции следуют грануле.
-            readyStart += anchor - (readyEnd + Int64(count))
+        } else if let anchor = anchor, !finalPage {
+            let (expectedEnd, endOverflow) = readyEnd.addingReportingOverflow(Int64(count))
+            guard !endOverflow else { throw OggFailure.damaged }
+            if expectedEnd != anchor {
+                // Расхождение счёта кадров с гранулой: позиции следуют грануле.
+                let (delta, deltaOverflow) = anchor.subtractingReportingOverflow(expectedEnd)
+                let (shifted, shiftOverflow) = readyStart.addingReportingOverflow(delta)
+                guard !deltaOverflow, !shiftOverflow else { throw OggFailure.damaged }
+                readyStart = shifted
+            }
         }
         var keep = count
-        let end = readyEnd + Int64(count)
-        if end > endGranule { keep = max(0, count - Int(end - endGranule)) }
+        let (end, endOverflow) = readyEnd.addingReportingOverflow(Int64(count))
+        guard !endOverflow else { throw OggFailure.damaged }
+        if end > endGranule {
+            let excess = end - endGranule
+            keep = excess >= Int64(count) ? 0 : count - Int(excess)
+        }
         guard keep > 0 else { return }
         for channel in 0..<channels { ready[channel].append(contentsOf: staging[channel].prefix(keep)) }
     }
@@ -298,7 +351,11 @@ public final class OggAudioSource: AudioPCMSource {
         input.load(packet, frames: frames)
         let keep = !dropFirstPacket
         dropFirstPacket = false
-        if keep { stagingNominal += Int64(frames) }
+        if keep {
+            let (nextNominal, overflow) = stagingNominal.addingReportingOverflow(Int64(frames))
+            guard !overflow else { throw OggFailure.damaged }
+            stagingNominal = nextNominal
+        }
         try convert(keep: keep)
     }
 
@@ -326,6 +383,7 @@ public final class OggAudioSource: AudioPCMSource {
             }
             let count = Int(frames)
             if count > 0, keep, let samples = decoded.floatChannelData {
+                guard staging[0].count + count <= Self.maximumStagingFrames else { throw OggFailure.damaged }
                 for channel in 0..<channels {
                     let pointer = UnsafeBufferPointer(start: samples[channel], count: count)
                     if gain == 1 { staging[channel].append(contentsOf: pointer) }
@@ -337,8 +395,9 @@ public final class OggAudioSource: AudioPCMSource {
     }
 
     private func consume(_ count: Int) {
-        readyIndex += count
-        readyStart += Int64(count)
+        let clamped = min(max(0, count), readyCount)
+        readyIndex += clamped
+        readyStart += Int64(clamped)
         if readyIndex > 65_536 && readyIndex * 2 > ready[0].count {
             for channel in 0..<channels { ready[channel].removeFirst(readyIndex) }
             readyIndex = 0
@@ -481,9 +540,7 @@ struct VorbisBlocks {
     }
 
     static func bitWidth(_ value: Int) -> Int {
-        var width = 0, rest = value
-        while rest > 0 { width += 1; rest >>= 1 }
-        return width
+        value > 0 ? Int.bitWidth - value.leadingZeroBitCount : 0
     }
 
     /// В обратном порядке бит каждое поле читается от старшего бита, поэтому значение
