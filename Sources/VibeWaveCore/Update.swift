@@ -9,7 +9,7 @@ public struct AppVersion: Comparable, CustomStringConvertible, Sendable {
         let trimmed = string.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty, !trimmed.contains("/"), !trimmed.contains("\\"), !trimmed.contains("..") else { return nil }
         let stripped = (trimmed.first == "v" || trimmed.first == "V") ? trimmed.dropFirst() : trimmed[...]
-        let core = stripped.split(maxSplits: 1, whereSeparator: { $0 == "-" || $0 == "+" }).first.map(String.init) ?? ""
+        let core = stripped.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: { $0 == "-" || $0 == "+" }).first.map(String.init) ?? ""
         let rawParts = core.split(separator: ".", omittingEmptySubsequences: false)
         guard !rawParts.isEmpty, rawParts.count <= 4 else { return nil }
         var parsed: [Int] = []
