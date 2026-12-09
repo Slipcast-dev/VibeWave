@@ -89,8 +89,9 @@ iconutil -c icns "$iconset" -o "$app_dir/Contents/Resources/VibeWaveIcon.icns"
 # через DYLD_* и внедрение кода в процесс. Developer ID и нотариализация по-прежнему не выполняются.
 codesign --force --options runtime --sign - "$app_dir"
 codesign --verify --strict "$app_dir"
-codesign --display --verbose=1 "$app_dir" 2>&1 | grep -qE 'flags=0x[0-9a-f]+\([^)]*runtime' ||
-    { print -u2 'Hardened Runtime не включён'; exit 1; }
+codesign_info="$(codesign --display --verbose=1 "$app_dir" 2>&1)"
+[[ "$codesign_info" =~ 'flags=0x[0-9a-fA-F]+\([^)]*runtime' ]] ||
+    { print -u2 "Hardened Runtime не включён:\n$codesign_info"; exit 1; }
 
 # Удаляется только заменённая сгенерированная сборка, а не исходники или музыка.
 if [[ -e dist/VibeWave.app ]]; then mv dist/VibeWave.app "$staging/previous.app"; fi
