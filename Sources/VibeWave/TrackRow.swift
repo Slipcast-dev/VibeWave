@@ -7,6 +7,8 @@ import VibeWaveCore
 @MainActor
 struct TrackRow: View {
     let model: PlayerModel
+    let presentation: TrackPresentation
+    let metadataRevision: Int
     let track: Track
     let number: Int
     let isCurrent: Bool
@@ -17,41 +19,66 @@ struct TrackRow: View {
     var libraryReorder = false
     var allowReorder = true
     let theme: PlayerTheme
+    let selected: Bool
+    let singleClickPlayback: Bool
+    let click: (Int) -> Void
+    let drag: () -> NSItemProvider
+    let selectedTracks: () -> [Track]
+    let removeSelection: () -> Void
     let play: () -> Void
+    @State private var loadedTitle: String?
     @State private var targeted = false
     @ObservedObject private var languages = LanguageSettings.shared
 
     var body: some View {
         // Не Button: на macOS кнопка забирает нажатие мыши, и перетаскивание не начинается.
-        // Щелчок запускает трек, протяжка мышью — переносит строку.
+        // Жесты отличают щелчок от протяжки, чтобы перенос не запускал воспроизведение.
+        let title = loadedTitle ?? track.title
         HStack(spacing: 6) {
             Group {
                 if isCurrent { Image(systemName: isPlaying ? "speaker.wave.2.fill" : "pause.fill").font(.system(size: 9)) }
                 else { Text("\(number).") }
             }.frame(minWidth: 22, alignment: .trailing)
-            Text(track.title).lineLimit(1).truncationMode(.tail)
+            Text(title).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
             if rating > 0 { Text("★ \(rating)").accessibilityLabel(languages.strings.ratingStars(rating)) }
             Text(timeLabel(track.duration)).monospacedDigit()
         }
         .font(.custom("Arial", size: 12))
         .padding(.horizontal, 5).padding(.vertical, 3)
-        .foregroundColor(isCurrent ? theme.selectionText : theme.listText)
-        .background(isCurrent ? theme.selection : Color.clear)
+        .foregroundColor(selected ? theme.selectionText : theme.listText)
+        .background(selected ? theme.selection : isCurrent ? theme.selection.opacity(0.16) : Color.clear)
         .contentShape(Rectangle())
         .overlay(alignment: .top) {
             if targeted { Rectangle().fill(theme.accent).frame(height: 2).allowsHitTesting(false) }
         }
-        .focusable()
-        .onTapGesture(perform: play)
-        .help(languages.strings.trackHelp(track.title))
+        .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { result in
+            switch result {
+            case .first: click(2)
+            case .second: click(1)
+            }
+        })
+        .task(id: TitleRequest(track: track, revision: metadataRevision)) {
+            let updated = await presentation.loadTitle(for: track)
+            if !Task.isCancelled { loadedTitle = updated }
+        }
+        .help(languages.strings.trackHelp(title, singleClickPlayback))
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(named: languages.strings.play, play)
-        .onDrag { trackProvider(track, playlistID: sourceID) }
+        .onDrag(drag)
         .onDrop(of: allowReorder ? TrackDropDelegate.types : [], delegate: TrackDropDelegate(model: model, playlistID: dropTargetID, before: track.id,
                                                                           libraryReorder: libraryReorder, targeted: $targeted))
-        .contextMenu { TrackContextMenu(model: model, track: track, sourceID: sourceID, libraryOrder: libraryReorder, allowReorder: allowReorder) }
+        .contextMenu {
+            TrackContextMenu(model: model, track: track, sourceID: sourceID, libraryOrder: libraryReorder,
+                             allowReorder: allowReorder, selectedTracks: selectedTracks(),
+                             removeSelection: removeSelection)
+        }
+    }
+
+    private struct TitleRequest: Equatable {
+        let track: Track
+        let revision: Int
     }
 }
 
@@ -63,6 +90,8 @@ struct TrackContextMenu: View {
     let sourceID: UUID?
     var libraryOrder = false
     var allowReorder = true
+    var selectedTracks: [Track] = []
+    var removeSelection: () -> Void = {}
     @ObservedObject private var languages = LanguageSettings.shared
     private var s: Strings { languages.strings }
     private var ids: [UUID] { libraryOrder ? model.libraryEntries.map(\.id) : (model.tracks(in: sourceID) ?? []).map(\.id) }
@@ -73,8 +102,15 @@ struct TrackContextMenu: View {
     var body: some View {
         Text(s.source(sourceName))
         Divider()
+        Button(s.playTrackNext) { model.playNext(track) }
         Button(s.trackInfo) { model.editTags(for: [track]) }
             .disabled(AudioFormat(url: track.url)?.readsTags != true)
+        if selectedTracks.count > 1 {
+            Button(s.batchTags) {
+                model.editTags(for: selectedTracks.filter { AudioFormat(url: $0.url)?.readsTags == true })
+            }
+            .disabled(!selectedTracks.contains { AudioFormat(url: $0.url)?.writesTags == true })
+        }
         Menu(s.trackRating) {
             ForEach(0...5, id: \.self) { stars in
                 let title = stars == 0 ? s.noRating : s.ratingStars(stars)
@@ -105,7 +141,11 @@ struct TrackContextMenu: View {
             }
         }
         Divider()
-        Button(removeTitle, role: .destructive) { model.removeTrack(track.id, from: sourceID) }
+        if selectedTracks.count > 1 {
+            Button(s.removeSelectedTracks, role: .destructive, action: removeSelection)
+        } else {
+            Button(removeTitle, role: .destructive) { model.removeTrack(track.id, from: sourceID) }
+        }
     }
     private var removeTitle: String {
         if model.isPlaylist(sourceID) { return s.removeFromPlaylist }

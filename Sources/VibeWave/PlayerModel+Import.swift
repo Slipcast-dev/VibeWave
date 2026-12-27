@@ -39,14 +39,14 @@ extension PlayerModel {
         let files = urls.filter { !directorySet.contains($0) }
         let playlists = files.filter { PlaylistFileFormat(url: $0) != nil }
         let targetID = isFolder(playlistID) ? nil : playlistID
-        if !playlists.isEmpty {
-            let audio = files.filter { PlaylistFileFormat(url: $0) == nil }
-            importPlaylistFiles(playlists, audio: audio, folders: directories, into: targetID,
-                                before: destination, autoplay: autoplay)
-        } else if !directories.isEmpty {
+        if files.isEmpty && !directories.isEmpty {
             addFolders(directories)
+        } else if playlists.isEmpty && directories.isEmpty {
+            importURLs(files, into: targetID, before: destination, autoplay: autoplay)
         } else {
-            importURLs(urls, into: targetID, before: destination, autoplay: autoplay)
+            let audio = files.filter { PlaylistFileFormat(url: $0) == nil }
+            importMixedSelection(playlists, audio: audio, folders: directories, into: targetID,
+                                 before: destination, autoplay: autoplay)
         }
     }
 
@@ -73,47 +73,54 @@ extension PlayerModel {
 
     func addFolders(_ urls: [URL]) {
         guard !importing else { error = strings.errorImportBusy; return }
-        let existingFolders = Set(folders.map { $0.url.standardizedFileURL })
-        let fresh = urls.filter { !existingFolders.contains($0.standardizedFileURL) }
+        let fresh = newFolderURLs(urls)
         guard !fresh.isEmpty else { error = strings.errorFolderAlreadyAdded; return }
         let job = beginJob(fresh.count == 1 ? .folder(fresh[0].lastPathComponent) : .folders(fresh.count))
         let strings = strings
-        let unavailable = strings.errorFolderUnavailableShort
         let progress = progressHandler(for: job)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let scanned: [(MusicFolder?, [String])]
+            let scanned: (folders: [MusicFolder], failures: [String])
             do {
-                scanned = try fresh.map { url -> (MusicFolder?, [String]) in
-                    let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
-                    guard let scan = try MediaScanner.scanFolder(url, bookmark: nil, strings: strings, job: job, progress: progress) else {
-                        return (nil, [unavailable(url.lastPathComponent)])
-                    }
-                    return (MusicFolder(url: url, bookmark: bookmark, tracks: scan.added.tracks), scan.added.failures)
-                }
-            } catch is CancellationError {
-                DispatchQueue.main.async { [weak self] in _ = self?.finishJob(job) }
-                return
+                scanned = try Self.scanNewFolders(fresh, strings: strings, job: job, progress: progress)
             } catch {
-                let message = error.localizedDescription
-                DispatchQueue.main.async { [weak self] in
-                    guard let self = self, self.finishJob(job) else { return }
-                    self.error = message
-                }
+                self?.failImport(job, error: error)
                 return
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.finishJob(job) else { return }
-                let added = scanned.compactMap(\.0)
-                self.folders += added
-                if let first = added.first { self.selectedID = first.id }
+                self.folders += scanned.folders
+                if let first = scanned.folders.first { self.selectedID = first.id }
+                self.refreshPlaybackQueue()
                 self.save()
-                self.report(failures: scanned.flatMap(\.1))
+                self.report(failures: scanned.failures)
             }
         }
     }
 
+    private func newFolderURLs(_ urls: [URL]) -> [URL] {
+        var existing = Set(folders.map { $0.url.standardizedFileURL })
+        return urls.filter { existing.insert($0.standardizedFileURL).inserted }
+    }
+
+    nonisolated private static func scanNewFolders(_ urls: [URL], strings: Strings, job: ImportJob,
+                                                   progress: MediaScanner.Progress) throws -> (folders: [MusicFolder], failures: [String]) {
+        var folders: [MusicFolder] = []
+        var failures: [String] = []
+        for url in urls {
+            if job.isCancelled { throw CancellationError() }
+            let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+            guard let scan = try MediaScanner.scanFolder(url, bookmark: nil, strings: strings, job: job, progress: progress) else {
+                failures.append(strings.errorFolderUnavailableShort(url.lastPathComponent))
+                continue
+            }
+            folders.append(MusicFolder(url: url, bookmark: bookmark, tracks: scan.added.tracks))
+            failures += scan.added.failures
+        }
+        return (folders, failures)
+    }
+
     /// Уже известные файлы не открываются повторно: читаются только новые.
-    func rescanFolder(_ id: UUID) {
+    func rescanFolder(_ id: UUID, automatically: Bool = false) {
         guard !importing, let folder = folders.first(where: { $0.id == id }) else { return }
         let known = Set(folder.tracks.map { $0.url.standardizedFileURL })
         let job = beginJob(.folder(folder.name))
@@ -123,34 +130,31 @@ extension PlayerModel {
             let scan: MediaScanner.FolderScan?
             do {
                 scan = try MediaScanner.scanFolder(folder.url, bookmark: folder.bookmark, known: known, strings: strings, job: job, progress: progress)
-            } catch is CancellationError {
-                DispatchQueue.main.async { [weak self] in _ = self?.finishJob(job) }
-                return
             } catch {
-                let message = error.localizedDescription
-                DispatchQueue.main.async { [weak self] in
-                    guard let self = self, self.finishJob(job) else { return }
-                    self.error = message
-                }
+                self?.failImport(job, error: error, reporting: !automatically)
                 return
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.finishJob(job) else { return }
                 // Недоступная папка не очищается: список треков и их порядок сохраняются.
                 guard let scan = scan else {
-                    self.error = self.strings.errorFolderUnavailable(folder.name)
+                    if !automatically { self.error = self.strings.errorFolderUnavailable(folder.name) }
                     return
                 }
                 guard let index = self.folders.firstIndex(where: { $0.id == id }) else { return }
-                self.folders[index].merge(files: scan.files, added: scan.added.tracks)
+                var updated = self.folders[index]
+                updated.merge(files: scan.files, added: scan.added.tracks)
                 if let relocated = scan.relocated {
-                    self.folders[index].url = relocated.url
-                    self.folders[index].bookmark = relocated.bookmark
+                    updated.url = relocated.url
+                    updated.bookmark = relocated.bookmark
                 }
-                self.invalidateQueryTags(for: scan.files)
-                self.refreshPlaybackQueue()
-                self.save()
-                self.report(failures: scan.added.failures)
+                if updated != self.folders[index] {
+                    self.folders[index] = updated
+                    self.refreshPlaybackQueue()
+                    self.save()
+                }
+                self.invalidateQueryTags(for: Array(known.union(scan.files.map(\.standardizedFileURL))))
+                if !automatically { self.report(failures: scan.added.failures) }
             }
         }
     }
@@ -167,70 +171,70 @@ extension PlayerModel {
             let batch: MediaScanner.Batch
             do {
                 batch = try MediaScanner.readTracks(urls, strings: strings, job: job, progress: progress)
-            } catch is CancellationError {
-                DispatchQueue.main.async { [weak self] in _ = self?.finishJob(job) }
-                return
             } catch {
-                let message = error.localizedDescription
-                DispatchQueue.main.async { [weak self] in
-                    guard let self = self, self.finishJob(job) else { return }
-                    self.error = message
-                }
+                self?.failImport(job, error: error)
                 return
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.finishJob(job) else { return }
-                self.apply(batch, into: targetID, before: destination, autoplay: autoplay)
+                if self.apply(batch, into: targetID, before: destination, autoplay: autoplay) {
+                    self.report(failures: batch.failures)
+                }
             }
         }
     }
 
-    /// Тот же вход используется для меню, Finder и перетаскивания. Аудиофайлы
-    /// смешанного выбора идут в обычное назначение, а списки сохраняются отдельно.
-    private func importPlaylistFiles(_ urls: [URL], audio: [URL], folders: [URL], into targetID: UUID?,
-                                     before destination: UUID?, autoplay: Bool) {
+    /// Результаты смешанного импорта публикуются только после завершения всех этапов.
+    private func importMixedSelection(_ urls: [URL], audio: [URL], folders: [URL], into targetID: UUID?,
+                                      before destination: UUID?, autoplay: Bool) {
         let job = beginJob(.files)
         let progress = progressHandler(for: job)
         let options = playlistFileOptions
         let strings = strings
+        let fresh = newFolderURLs(folders)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var result = PlaylistImportResult()
-            var audioBatch = MediaScanner.Batch()
             do {
                 for url in urls {
                     if job.isCancelled { throw CancellationError() }
                     try result.read(url, options: options, strings: strings, job: job, progress: progress)
                 }
-                audioBatch = try MediaScanner.readTracks(audio, strings: strings, job: job, progress: progress)
-            } catch {
-                // Отменённая задача уже разблокировала интерфейс. Старый результат отбрасывается.
-                DispatchQueue.main.async { [weak self] in _ = self?.finishJob(job) }
-                return
-            }
-            let imported = result
-            let batch = audioBatch
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self, self.finishJob(job) else { return }
-                var audioApplied = true
-                if !batch.tracks.isEmpty || !batch.failures.isEmpty {
-                    audioApplied = self.apply(batch, into: targetID, before: destination, autoplay: autoplay, reportFailures: false)
+                let batch = try MediaScanner.readTracks(audio, strings: strings, job: job, progress: progress)
+                if !fresh.isEmpty {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self, self.importJob === job else { return }
+                        self.importProgress = ImportProgress(kind: fresh.count == 1
+                            ? .folder(fresh[0].lastPathComponent) : .folders(fresh.count))
+                    }
                 }
-                if let last = imported.playlists.last {
+                let scanned = try Self.scanNewFolders(fresh, strings: strings, job: job, progress: progress)
+                let imported = result
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.finishJob(job) else { return }
+                    // Удалённый во время импорта плейлист не восстанавливаем.
+                    var appliedAudio = true
+                    if !batch.tracks.isEmpty {
+                        appliedAudio = self.apply(batch, into: targetID, before: destination, autoplay: autoplay)
+                    }
                     self.playlists += imported.playlists
-                    self.selectedID = last.id
-                    self.save()
+                    self.folders += scanned.folders
+                    if let selection = scanned.folders.first?.id ?? imported.playlists.last?.id {
+                        self.selectedID = selection
+                        self.refreshPlaybackQueue()
+                        self.save()
+                    }
+                    if appliedAudio {
+                        self.report(failures: imported.failures + batch.failures + scanned.failures)
+                    }
                 }
-                if audioApplied {
-                    self.report(failures: imported.failures + batch.failures)
-                }
-                if !folders.isEmpty { self.addFolders(folders) }
+            } catch {
+                self?.failImport(job, error: error)
             }
         }
     }
 
     @discardableResult
-    private func apply(_ batch: MediaScanner.Batch, into targetID: UUID?, before destination: UUID?,
-                       autoplay: Bool, reportFailures: Bool = true) -> Bool {
+    private func apply(_ batch: MediaScanner.Batch, into targetID: UUID?, before destination: UUID?, autoplay: Bool) -> Bool {
         guard var tracks = tracks(in: targetID) else {
             error = strings.errorPlaylistDeletedDuringImport
             return false
@@ -254,8 +258,15 @@ extension PlayerModel {
            let first = tracks.first(where: { $0.url.standardizedFileURL == firstURL.standardizedFileURL }) {
             play(first, in: tracks, playlistID: targetID)
         }
-        if reportFailures { report(failures: batch.failures) }
         return true
+    }
+
+    nonisolated private func failImport(_ job: ImportJob, error: Error, reporting: Bool = true) {
+        let message = reporting && !(error is CancellationError) ? error.localizedDescription : nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.finishJob(job) else { return }
+            if let message = message { self.error = message }
+        }
     }
 
     private func report(failures: [String]) {
@@ -276,6 +287,9 @@ extension PlayerModel {
         importJob = nil
         importing = false
         importProgress = nil
+        if !pendingFolderScans.isEmpty {
+            DispatchQueue.main.async { [weak self] in self?.scanNextChangedFolder() }
+        }
     }
 
     /// true — результат ещё актуален: задача не отменена и не заменена другой.

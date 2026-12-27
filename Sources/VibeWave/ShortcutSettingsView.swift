@@ -16,7 +16,7 @@ struct ShortcutSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle(label("Глобальные сочетания", "Global Shortcuts"), isOn: Binding(
+            Toggle(languages.strings.enableGlobalShortcuts, isOn: Binding(
                 get: { shortcuts.enabled },
                 set: { value in
                     finishRecording()
@@ -24,8 +24,7 @@ struct ShortcutSettingsView: View {
                     shortcuts.setEnabled(value)
                 }
             ))
-            Text(label("Назначьте сочетание с ⌃, ⌥ или ⌘. Оно работает, когда VibeWave открыт в фоне.",
-                       "Assign a shortcut with ⌃, ⌥ or ⌘ to use it while VibeWave runs in the background."))
+            Text(languages.strings.globalShortcutsHelp)
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -43,14 +42,14 @@ struct ShortcutSettingsView: View {
                     }
                 }
             }
-            Button(label("Сбросить сочетания…", "Reset Shortcuts…")) {
+            Button(languages.strings.resetShortcutsPrompt) {
                 finishRecording()
                 showReset = true
             }
         }
-        .confirmationDialog(label("Восстановить стандартные сочетания?", "Restore Default Shortcuts?"),
+        .confirmationDialog(languages.strings.restoreDefaultShortcuts,
                             isPresented: $showReset, titleVisibility: .visible) {
-            Button(label("Сбросить сочетания", "Reset Shortcuts"), role: .destructive) {
+            Button(languages.strings.resetShortcuts, role: .destructive) {
                 issue = nil
                 shortcuts.reset()
                 onReset()
@@ -77,13 +76,13 @@ struct ShortcutSettingsView: View {
                         .frame(minWidth: 112)
                 }
                 .accessibilityLabel(Text(title + " · " + bindingLabel(action)))
-                Button(label("Очистить", "Clear")) {
+                Button(languages.strings.clearShortcutButton) {
                     finishRecording()
                     issue = nil
                     shortcuts.clear(action)
                 }
                 .disabled(shortcuts.bindings[action] == nil)
-                .accessibilityLabel(Text(label("Очистить сочетание", "Clear shortcut") + " · " + title))
+                .accessibilityLabel(Text(languages.strings.clearShortcutHelp + " · " + title))
             }
             if let conflict = shortcuts.conflicts[action], recording == nil {
                 Text(conflict.message(in: languages.language)).foregroundColor(.red).font(.caption)
@@ -92,8 +91,8 @@ struct ShortcutSettingsView: View {
     }
 
     private func bindingLabel(_ action: ShortcutAction) -> String {
-        if recording == action { return label("Нажмите клавиши…", "Press Keys…") }
-        return shortcuts.bindings[action]?.description ?? label("Назначить…", "Assign…")
+        if recording == action { return languages.strings.pressShortcutKeys }
+        return shortcuts.bindings[action]?.description ?? languages.strings.assignShortcut
     }
 
     private func startRecording(_ action: ShortcutAction) {
@@ -138,9 +137,5 @@ struct ShortcutSettingsView: View {
             recording = nil
             shortcuts.endCapture()
         }
-    }
-
-    private func label(_ russian: String, _ english: String) -> String {
-        languages.language == .ru ? russian : english
     }
 }

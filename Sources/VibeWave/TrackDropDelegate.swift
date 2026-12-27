@@ -53,13 +53,21 @@ enum DropReceiver {
         guard !model.importing else { return false }
         if let item = providers.first(where: isInternal) {
             item.loadDataRepresentation(forTypeIdentifier: UTType.vibeWaveTrack.identifier) { data, _ in
-                guard let data = data, let payload = try? JSONDecoder().decode(TrackDragPayload.self, from: data) else {
+                guard let data else {
+                    DispatchQueue.main.async { model.error = model.strings.errorDragRead }
+                    return
+                }
+                let decoder = JSONDecoder()
+                let payloads = (try? decoder.decode([TrackDragPayload].self, from: data))
+                    ?? (try? decoder.decode(TrackDragPayload.self, from: data)).map { [$0] }
+                guard let payloads, !payloads.isEmpty else {
                     DispatchQueue.main.async { model.error = model.strings.errorDragRead }
                     return
                 }
                 DispatchQueue.main.async {
-                    if libraryReorder { model.moveInLibrary(payload.trackID, before: before) }
-                    else { model.moveTrack(payload, to: playlistID, before: before) }
+                    guard !model.importing else { return }
+                    if libraryReorder { model.moveInLibrary(payloads.map(\.trackID), before: before) }
+                    else { model.moveTracks(payloads, to: playlistID, before: before) }
                 }
             }
             return true
@@ -97,7 +105,14 @@ private final class DroppedFileBatch: Sendable {
 }
 
 func trackProvider(_ track: Track, playlistID: UUID?) -> NSItemProvider {
-    let data = try? JSONEncoder().encode(TrackDragPayload(playlistID: playlistID, trackID: track.id))
+    trackProvider([TrackDragPayload(playlistID: playlistID, trackID: track.id)])
+}
+
+func trackProvider(_ payloads: [TrackDragPayload]) -> NSItemProvider {
+    // Сохраняем формат одиночной строки для существующих источников drag-and-drop.
+    let encoder = JSONEncoder()
+    let data = payloads.count == 1 ? try? encoder.encode(payloads[0]) : try? encoder.encode(payloads)
+
     let provider = NSItemProvider()
     provider.registerDataRepresentation(forTypeIdentifier: UTType.vibeWaveTrack.identifier, visibility: .ownProcess) { completion in
         completion(data, nil)

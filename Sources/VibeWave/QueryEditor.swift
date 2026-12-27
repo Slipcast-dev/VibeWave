@@ -152,6 +152,7 @@ struct QueryEditorView: View {
             }
         }
         .frame(width: 640)
+        .onReceive(NotificationCenter.default.publisher(for: .dismissPlayerSheet)) { _ in dismiss() }
     }
 
     private func save() {
@@ -203,7 +204,7 @@ struct SearchSettingsView: View {
                         else if model.searchOptions.fields.count > 1 { model.searchOptions.fields.remove(field) }
                     }))
                 }
-                Button(language.language == .ru ? "Сбросить настройки поиска и вида" : "Reset search and view settings") {
+                Button(s.resetSearchSettings) {
                     model.searchOptions = SearchOptions()
                     model.searchScope = model.searchOptions.scope
                     model.groupByPlaylists = false
@@ -211,11 +212,11 @@ struct SearchSettingsView: View {
                 Divider()
                 HStack {
                     Button(s.createSmartPlaylist) { editing = .smart(SmartPlaylist()) }
-                    Menu(s.queryPresets) {
-                        ForEach(SmartPreset.allCases) { preset in
-                            Button(s.smartPresetName(preset.rawValue)) { editing = .smart(preset.makeList(s)) }
+                    RetroMenuButton(title: s.queryPresets, items: {
+                        SmartPreset.allCases.map { preset in
+                            .action(s.smartPresetName(preset.rawValue)) { editing = .smart(preset.makeList(s)) }
                         }
-                    }
+                    }, showsDisclosure: true)
                 }
                 ForEach(model.smartPlaylists) { list in
                     HStack {

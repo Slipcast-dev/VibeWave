@@ -17,9 +17,9 @@ struct SettingsView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             RetroSettingsTabs(selection: $section, titles: [
-                label("Общие", "General"), label("Звук", "Audio"), label("Медиатека", "Library"),
-                label("Метаданные и обложки", "Metadata & Artwork"),
-                label("Горячие клавиши", "Shortcuts"), label("Обновления", "Updates")
+                languages.strings.generalSettingsTab, languages.strings.audioSettingsTab, languages.strings.librarySettingsTab,
+                languages.strings.metadataSettingsTab,
+                languages.strings.shortcutSettingsTab, languages.strings.updateSettingsTab
             ], vertical: true)
             .frame(width: 175)
             Group {
@@ -44,7 +44,7 @@ struct SettingsView: View {
         let strings = languages.strings
         return VStack(alignment: .leading, spacing: 8) {
             RetroSettingsTabs(selection: $soundSection, titles: [
-                label("Обработка звука", "Audio Processing"), strings.menuPlayback, strings.audioFormatsTitle
+                languages.strings.audioProcessingTab, strings.menuPlayback, strings.audioFormatsTitle
             ])
             Group {
                 switch soundSection {
@@ -74,8 +74,7 @@ struct SettingsView: View {
 
     private var shortcutSettings: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle(label("Системные медиаклавиши и Пункт управления",
-                         "System media keys and Control Center"), isOn: $preferences.mediaKeys)
+            Toggle(languages.strings.systemMediaControls, isOn: $preferences.mediaKeys)
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
             Divider()
@@ -84,8 +83,6 @@ struct SettingsView: View {
                 .padding(.bottom, 10)
         }
     }
-
-    private func label(_ ru: String, _ en: String) -> String { languages.language == .ru ? ru : en }
 }
 
 /// Панель плеера, меню и окно используют одни параметры транспорта.
@@ -183,7 +180,7 @@ private struct ListeningSettingsView: View {
             HStack {
                 Button(strings.listeningClear) { confirmingClear = true }
                     .disabled(model.listeningActivity.summaries.isEmpty)
-                Button(languages.language == .ru ? "Сбросить настройки истории" : "Reset history settings") {
+                Button(strings.resetHistorySettings) {
                     model.listeningOptions = ListeningOptions()
                 }.disabled(model.listeningOptions == ListeningOptions())
             }

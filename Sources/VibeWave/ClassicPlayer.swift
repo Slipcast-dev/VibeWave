@@ -9,47 +9,65 @@ import VibeWaveCore
 struct ClassicPlayerPanel: View {
     @ObservedObject var model: PlayerModel
     let theme: PlayerTheme
+    let compact: Bool
+    @ObservedObject private var presentation: TrackPresentation
+    @ObservedObject private var preferences = SettingsPreferences.shared
     @AppStorage("classic.remainingTime") private var showRemaining = false
     @State private var showEqualizer = false
+    @State private var managesPresets = false
     @ObservedObject private var languages = LanguageSettings.shared
     private var s: Strings { languages.strings }
 
+    init(model: PlayerModel, theme: PlayerTheme, compact: Bool = false) {
+        self.model = model
+        self.theme = theme
+        self.compact = compact
+        _presentation = ObservedObject(wrappedValue: model.trackPresentation)
+    }
+
     var body: some View {
         VStack(spacing: 6) {
-            HStack(alignment: .top, spacing: 6) {
-                display
-                VStack(alignment: .leading, spacing: 5) {
-                    Marquee(text: marqueeText, active: model.playing).frame(height: 18)
-                        .background(theme.background).retroBevel(theme, sunken: true)
-                    info
-                    HStack(spacing: 6) {
-                        Button { model.muted.toggle() } label: {
-                            Image(systemName: model.muted ? "speaker.slash" : "speaker.wave.1")
-                                .font(.system(size: 10))
+            if !compact {
+                HStack(alignment: .top, spacing: 6) {
+                    display
+                    VStack(alignment: .leading, spacing: 5) {
+                        Marquee(text: marqueeText, trackID: model.current?.id, active: model.playing).frame(height: 18)
+                            .background(theme.background).retroBevel(theme, sunken: true)
+                        info
+                        HStack(spacing: 6) {
+                            Button { model.muted.toggle() } label: {
+                                Image(systemName: model.muted ? "speaker.slash" : "speaker.wave.1")
+                                    .font(.system(size: 10))
+                            }
+                            .buttonStyle(.plain)
+                            .help(muteLabel)
+                            .accessibilityLabel(muteLabel)
+                            RetroSlider(value: $model.volume, theme: theme)
+                                .frame(minWidth: 70).help(s.volume).accessibilityLabel(s.volume)
+                            Text(s.balanceShort).font(.custom("Arial", size: 10).weight(.bold)).help(s.balance)
+                            RetroSlider(value: $model.balance, range: -1...1, theme: theme, doubleTapValue: 0)
+                                .frame(width: 56).help(s.balanceHelp).accessibilityLabel(s.balance)
                         }
-                        .buttonStyle(.plain)
-                        .help(muteLabel)
-                        .accessibilityLabel(muteLabel)
-                        RetroSlider(value: $model.volume, theme: theme)
-                            .frame(minWidth: 70).help(s.volume).accessibilityLabel(s.volume)
-                        Text(s.balanceShort).font(.custom("Arial", size: 10).weight(.bold)).help(s.balance)
-                        RetroSlider(value: $model.balance, range: -1...1, theme: theme, doubleTapValue: 0)
-                            .frame(width: 56).help(s.balanceHelp).accessibilityLabel(s.balance)
+                    }
+                    if preferences.showArtwork, let artwork = presentation.artwork {
+                        Image(nsImage: artwork).resizable().scaledToFit()
+                            .frame(width: 60, height: 60).accessibilityLabel(s.trackArtwork)
                     }
                 }
+                PositionSlider(model: model, clock: model.clock, duration: model.duration, theme: theme)
+                    .id(model.current?.id)
+                    .disabled(model.current == nil).accessibilityLabel(s.position)
             }
-            PositionSlider(model: model, clock: model.clock, duration: model.duration, theme: theme)
-                .disabled(model.current == nil).accessibilityLabel(s.position)
             controls
         }
         .padding(7)
         .background(theme.panel).retroBevel(theme)
+        .sheet(isPresented: $managesPresets) {
+            EqualizerPresetsDialog(model: model, library: model.userEqualizerPresets)
+        }
     }
 
-    private var muteLabel: String {
-        if languages.language == .ru { return model.muted ? "Включить звук" : "Выключить звук" }
-        return model.muted ? "Unmute" : "Mute"
-    }
+    private var muteLabel: String { model.muted ? s.unmuteSound : s.muteSound }
 
     // MARK: ЖК-экран
 
@@ -68,11 +86,13 @@ struct ClassicPlayerPanel: View {
                                 showRemaining: showRemaining)
                         .font(.custom("Arial", size: 28).weight(.bold)).monospacedDigit()
                         .foregroundColor(model.current == nil ? theme.shadow : theme.foreground)
-                        .lineLimit(1).fixedSize()
+                        .lineLimit(1).minimumScaleFactor(0.55)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain).help(s.timeHelp)
             }
-            SpectrumView(model: model, theme: theme).frame(height: 20)
+            SpectrumView(isPlaying: model.playing, readSpectrum: model.engine.spectrumBands, theme: theme)
+                .frame(height: 20)
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .frame(width: 168, height: 78, alignment: .leading)
@@ -87,7 +107,7 @@ struct ClassicPlayerPanel: View {
     private var marqueeText: String {
         guard let track = model.current else { return s.idleMarquee }
         let number = model.displayedTracks.firstIndex(where: { $0.id == track.id }).map { "\($0 + 1). " } ?? ""
-        return "\(number)\(track.title) (\(timeLabel(track.duration)))"
+        return "\(number)\(model.displayTitle(for: track)) (\(timeLabel(track.duration)))"
     }
 
     private var channelIndicator: String {
@@ -113,9 +133,7 @@ struct ClassicPlayerPanel: View {
                 Text(s.stereo).foregroundColor(model.currentChannels == 2 ? theme.foreground : theme.shadow)
             }
         }
-        // Подписи не переносятся и не обрезаются в узком окне.
         .lineLimit(1)
-        .fixedSize()
         .font(.custom("Arial", size: 10).weight(.bold))
         .foregroundColor(theme.foreground)
     }
@@ -173,7 +191,10 @@ struct ClassicPlayerPanel: View {
             .accessibilityLabel(s.eqHelp)
             .accessibilityValue(model.equalizer.enabled ? s.eqOn : "")
             .popover(isPresented: $showEqualizer, arrowEdge: .bottom) {
-                EqualizerPanel(model: model, theme: theme)
+                EqualizerPanel(model: model, theme: theme) {
+                    showEqualizer = false
+                    DispatchQueue.main.async { managesPresets = true }
+                }
             }
         }
         .font(.system(size: 10, weight: .bold))
@@ -191,6 +212,7 @@ private struct PositionSlider: View {
     let duration: Double
     let theme: PlayerTheme
     @State private var scrubbing: Double?
+    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
         RetroSlider(
@@ -211,10 +233,12 @@ private struct PositionSlider: View {
                     scrubbing = clock.position
                 } else if let target = scrubbing {
                     scrubbing = nil
-                    model.seek(target)
+                    if enabled, model.current != nil { model.seek(target) }
                 }
-            }
+            },
+            onEditingCancelled: { scrubbing = nil }
         )
+        .onChange(of: enabled) { if !$0 { scrubbing = nil } }
     }
 }
 
@@ -228,40 +252,53 @@ private struct TimeReadout: View {
     private var text: String {
         guard loaded else { return "00:00" }
         let seconds = showRemaining ? max(0, duration - clock.position) : clock.position
-        let value = Int(seconds.isFinite ? min(seconds, 1e9) : 0)
-        return String(format: "%@%02d:%02d", showRemaining ? "-" : "", value / 60, value % 60)
+        let value = Int(seconds.isFinite ? min(max(0, seconds), 1e9) : 0)
+        let sign = showRemaining ? "-" : ""
+        if value >= 3600 {
+            return String(format: "%@%d:%02d:%02d", sign, value / 3600, (value / 60) % 60, value % 60)
+        }
+        return String(format: "%@%02d:%02d", sign, value / 60, value % 60)
     }
 }
 
-/// Бегущая строка: прокручивается только во время воспроизведения и если текст не помещается.
+/// Бегущая строка начинается с начала названия после смены трека.
 private struct Marquee: View {
     let text: String
+    let trackID: UUID?
     let active: Bool
     private let textWidth: CGFloat
+    @State private var start = Date()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let font = NSFont(name: "Arial", size: 12) ?? .systemFont(ofSize: 12)
 
-    init(text: String, active: Bool) {
+    init(text: String, trackID: UUID?, active: Bool) {
         self.text = text
+        self.trackID = trackID
         self.active = active
-        self.textWidth = (text as NSString).size(withAttributes: [.font: Self.font]).width
+        textWidth = (text as NSString).size(withAttributes: [.font: Self.font]).width
     }
 
     var body: some View {
         GeometryReader { geometry in
-            let fits = textWidth + 12 <= geometry.size.width
-            TimelineView(.animation(minimumInterval: 1 / 30, paused: fits || !active)) { context in
+            let scrolls = active && !reduceMotion && textWidth + 12 > geometry.size.width
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: !scrolls)) { context in
                 let gap: CGFloat = 40
                 let cycle = textWidth + gap
-                let shift = (fits || !active) ? 0 : CGFloat(context.date.timeIntervalSinceReferenceDate * 28).truncatingRemainder(dividingBy: cycle)
+                let elapsed = max(0, context.date.timeIntervalSince(start) - 1)
+                let shift = scrolls ? CGFloat(elapsed * 28).truncatingRemainder(dividingBy: cycle) : 0
                 HStack(spacing: gap) {
                     label
-                    if !fits { label }
+                    if scrolls { label }
                 }
                 .offset(x: 6 - shift)
                 .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
             }
             .clipped()
         }
+        .onAppear { start = Date() }
+        .onChange(of: trackID) { _ in start = Date() }
+        .onChange(of: active) { _ in start = Date() }
+        .onChange(of: text) { _ in start = Date() }
         .accessibilityElement().accessibilityLabel(text)
     }
     private var label: some View {
@@ -269,41 +306,40 @@ private struct Marquee: View {
     }
 }
 
-/// Индикатор: высота столбиков следует реальной громкости левого/правого канала,
-/// форма меняется во времени. Столбики собраны из тёмно-синих блоков,
-/// как полоса прогресса Windows 95. Без воспроизведения столбики гаснут.
-@MainActor
+/// Рисует энергию логарифмических полос и удерживаемые пики спектра.
 private struct SpectrumView: View {
-    @ObservedObject var model: PlayerModel
+    let isPlaying: Bool
+    let readSpectrum: () -> [SpectrumBand]
     let theme: PlayerTheme
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 20, paused: !model.playing)) { context in
-            let (left, right) = model.meterLevels()
-            let time = context.date.timeIntervalSinceReferenceDate
+        TimelineView(.animation(minimumInterval: 1 / 20, paused: !isPlaying)) { _ in
+            let bands = isPlaying ? readSpectrum() : []
             Canvas { canvas, size in
-                let count = 19
-                let step = size.width / CGFloat(count)
+                let step = size.width / CGFloat(SpectrumBand.count)
                 var bars = Path()
-                for index in 0..<count {
-                    let level = index < count / 2 ? left : right
-                    let wave = 0.55 + 0.45 * sin(Double(index) * 1.9 + time * (5 + Double(index % 4)))
-                    let tilt = 1 - Double(index) / Double(count) * 0.45
-                    let blocks = Int((Double(size.height - 1) / 3 * min(1, level * wave * tilt * 1.15)).rounded())
+                var peaks = Path()
+                for (index, band) in bands.enumerated() {
+                    let x = CGFloat(index) * step
+                    let height = Double(max(0, size.height - 2))
+                    let blocks = Int((height * band.level / 3).rounded(.down))
                     for block in 0..<blocks {
-                        bars.addRect(CGRect(x: CGFloat(index) * step, y: size.height - 1 - CGFloat(block + 1) * 3,
-                                            width: step - 2, height: 2))
+                        let rect = CGRect(x: x, y: size.height - 1 - CGFloat(block + 1) * 3, width: step - 2, height: 2)
+                        bars.addRect(rect)
+                    }
+                    if band.peak > 0.02 {
+                        let y = size.height - 2 - CGFloat(height * band.peak)
+                        peaks.addRect(CGRect(x: x, y: y, width: step - 2, height: 1))
                     }
                 }
+                peaks.addRect(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1))
                 canvas.fill(bars, with: .color(theme.accent))
-                var baseline = Path()
-                baseline.addRect(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1))
-                canvas.fill(baseline, with: .color(theme.shadow))
+                canvas.fill(peaks, with: .color(theme.shadow))
             }
         }
         .accessibilityHidden(true)
     }
 }
-
 
 extension PlayerModel {
     func cycleRepeat() {

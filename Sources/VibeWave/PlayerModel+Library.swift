@@ -38,17 +38,46 @@ extension PlayerModel {
 
     /// Явный источник нужен для постоянного списка очереди при просмотре плейлиста.
     func removeTrack(_ id: UUID, from sourceID: UUID?) {
-        guard var tracks = tracks(in: sourceID) else { return }
-        tracks.removeAll { $0.id == id }
-        replaceTracks(tracks, in: sourceID)
-        if current?.id == id, playbackTracks?.contains(where: { $0.id == id }) != true { stop() }
-        else { refreshPlaybackQueue() }
-        if sourceID != nil { save() }
+        removeTracks([TrackDragPayload(playlistID: sourceID, trackID: id)])
+    }
+
+    /// Удаляем строки из их источников, обновляя очередь и хранилище один раз.
+    func removeTracks(_ payloads: [TrackDragPayload]) {
+        let bySource = Dictionary(grouping: payloads, by: \.playlistID)
+        guard !bySource.isEmpty else { return }
+        var needsSave = false
+        for (sourceID, entries) in bySource {
+            guard let tracks = tracks(in: sourceID) else { continue }
+            let ids = Set(entries.map(\.trackID))
+            let kept = tracks.filter { !ids.contains($0.id) }
+            guard kept.count != tracks.count else { continue }
+            replaceTracks(kept, in: sourceID)
+            needsSave = needsSave || sourceID != nil
+        }
+        if let current, payloads.contains(where: { $0.trackID == current.id }),
+           playbackTracks?.contains(where: { $0.id == current.id }) != true {
+            stop()
+        } else {
+            refreshPlaybackQueue()
+        }
+        if needsSave { save() }
     }
 
     /// Перестановка в общем списке «Вся музыка» без группировки.
     func moveInLibrary(_ id: UUID, before destination: UUID?) {
-        guard let order = ManualOrder.move(id, before: destination, in: libraryEntries.map(\.id)) else { return }
+        moveInLibrary([id], before: destination)
+    }
+
+    func moveInLibrary(_ ids: [UUID], before destination: UUID?) {
+        let original = libraryEntries.map(\.id)
+        let available = Set(original)
+        var moved = Set<UUID>()
+        let moving = ids.filter { available.contains($0) && moved.insert($0).inserted }
+        guard !moving.isEmpty, destination.map({ available.contains($0) && !moved.contains($0) }) ?? true else { return }
+        var order = original.filter { !moved.contains($0) }
+        let index = destination.flatMap { order.firstIndex(of: $0) } ?? order.endIndex
+        order.insert(contentsOf: moving, at: index)
+        guard order != original else { return }
         libraryOrder = order
         refreshPlaybackQueue()
         save()
@@ -69,36 +98,57 @@ extension PlayerModel {
         moveTrack(TrackDragPayload(playlistID: sourceID, trackID: id), to: sourceID, before: destination)
     }
 
-    /// Внутри одного раздела меняется порядок. Между плейлистами трек переносится.
-    /// Из очереди и папок трек копируется; в папку извне ничего не добавляется.
     func moveTrack(_ payload: TrackDragPayload, to targetID: UUID?, before destination: UUID?) {
-        guard payload.playlistID == targetID || !isFolder(targetID),
-              var source = tracks(in: payload.playlistID),
-              var target = tracks(in: targetID),
-              let track = source.first(where: { $0.id == payload.trackID }),
-              destination == nil || target.contains(where: { $0.id == destination }) else { return }
-        if payload.playlistID == targetID {
-            guard track.id != destination else { return }
-            source.removeAll { $0.id == track.id }
-            let index = destination.flatMap { id in source.firstIndex { $0.id == id } } ?? source.endIndex
-            source.insert(track, at: index)
-            replaceTracks(source, in: targetID)
-        } else {
-            guard !target.contains(where: { $0.url.standardizedFileURL == track.url.standardizedFileURL }) else { return }
-            // Сохранённые плейлисты не теряют записи при копировании в очередь.
-            let movingBetweenPlaylists = isPlaylist(payload.playlistID) && isPlaylist(targetID)
-            if movingBetweenPlaylists {
-                source.removeAll { $0.id == track.id }
-                replaceTracks(source, in: payload.playlistID)
+        moveTracks([payload], to: targetID, before: destination)
+    }
+
+    /// Внутри раздела меняется порядок. Между плейлистами записи переносятся,
+    /// из очереди и папок — копируются. Изменения сохраняются после всего пакета.
+    func moveTracks(_ payloads: [TrackDragPayload], to targetID: UUID?, before destination: UUID?) {
+        guard var target = tracks(in: targetID),
+              destination == nil || target.contains(where: { $0.id == destination }),
+              !payloads.contains(where: { $0.playlistID == targetID && $0.trackID == destination }) else { return }
+        let bySource = Dictionary(grouping: payloads, by: \.playlistID)
+        var sources: [UUID?: [UUID: Track]] = [:]
+        for (sourceID, _) in bySource {
+            if let source = tracks(in: sourceID) {
+                sources[sourceID] = Dictionary(source.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             }
-            let index = destination.flatMap { id in target.firstIndex { $0.id == id } } ?? target.endIndex
-            target.insert(track, at: index)
-            replaceTracks(target, in: targetID)
-            if movingBetweenPlaylists && playbackSource == .container(payload.playlistID) && current?.id == track.id {
+        }
+        var targetURLs = Set(target.map { $0.url.standardizedFileURL })
+        var reordering = Set<UUID>()
+        var removals: [UUID?: Set<UUID>] = [:]
+        var insertions: [Track] = []
+        var shouldPersist = targetID != nil
+        let targetIsPlaylist = isPlaylist(targetID)
+        let targetIsFolder = isFolder(targetID)
+        for payload in payloads {
+            let sourceID = payload.playlistID
+            guard let track = sources[sourceID]?[payload.trackID] else { continue }
+            if sourceID == targetID {
+                guard reordering.insert(track.id).inserted else { continue }
+            } else {
+                guard !targetIsFolder, targetURLs.insert(track.url.standardizedFileURL).inserted else { continue }
+                if targetIsPlaylist && isPlaylist(sourceID) { removals[sourceID, default: []].insert(track.id) }
+            }
+            shouldPersist = shouldPersist || sourceID != nil
+            insertions.append(track)
+        }
+        guard !insertions.isEmpty else { return }
+
+        for (sourceID, ids) in removals {
+            if let source = tracks(in: sourceID) {
+                replaceTracks(source.filter { !ids.contains($0.id) }, in: sourceID)
+            }
+            if playbackSource == .container(sourceID), let current, ids.contains(current.id) {
                 playbackSource = .container(targetID)
             }
         }
+        target.removeAll { reordering.contains($0.id) }
+        let index = destination.flatMap { id in target.firstIndex { $0.id == id } } ?? target.endIndex
+        target.insert(contentsOf: insertions, at: index)
+        replaceTracks(target, in: targetID)
         refreshPlaybackQueue()
-        if payload.playlistID != nil || targetID != nil { save() }
+        if shouldPersist { save() }
     }
 }

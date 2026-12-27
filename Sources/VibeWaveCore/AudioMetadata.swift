@@ -62,7 +62,7 @@ public enum AudioMetadataFile {
         if format == .ogg { return try OggTag.read(url, includeArtwork: includeArtwork) }
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
-        return try readContainer(url, file).metadata(includeArtwork: includeArtwork)
+        return try readContainer(format, file).metadata(includeArtwork: includeArtwork)
     }
 
     public static func write(_ edit: AudioTagEdit, to fileURL: URL) throws -> AudioMetadata {
@@ -102,30 +102,31 @@ public enum AudioMetadataFile {
            artwork.data.isEmpty || artwork.data.count > AudioArtwork.maximumSize ||
            !["image/jpeg", "image/png"].contains(artwork.mime) { throw Failure.tooLarge }
 
-        let input = try FileHandle(forReadingFrom: url)
-        defer { try? input.close() }
-        let container = try readContainer(format, input)
-        guard try input.seekToEnd() > container.audioOffset else { throw Failure.damaged }
-        let prefix = try container.applying(edit)
-        guard prefix.count <= maximumMetadata else { throw Failure.tooLarge }
-
         let staging = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
                                       appropriateFor: url, create: true)
         defer { try? manager.removeItem(at: staging) }
-        let tempName = AudioFormat(url: url)?.writesTags == true ? url.lastPathComponent : fileURL.lastPathComponent
+        let tempName = AudioFormat(url: url) == format ? url.lastPathComponent : fileURL.lastPathComponent
         let temporary = staging.appendingPathComponent(tempName)
-        try prefix.write(to: temporary)
-        let output = try FileHandle(forWritingTo: temporary)
-        defer { try? output.close() }
-        try output.seekToEnd()
-        try input.seek(toOffset: container.audioOffset)
-        while let chunk = try input.read(upToCount: 1024 * 1024), !chunk.isEmpty {
-            try output.write(contentsOf: chunk)
+        switch format {
+        case .mpeg4:
+            try MPEG4Metadata.write(edit, source: url, destination: temporary)
+        case .ogg:
+            try OggTag.write(edit, source: url, destination: temporary)
+        default:
+            try writePrefix(edit, format: format, source: url, destination: temporary)
         }
-        try output.synchronize()
-        try output.close()
         // Перечитываем копию до замены, чтобы проверить структуру и получить сохранённые значения.
         let result = try read(temporary, includeArtwork: false)
+        if format == .mpeg4 {
+            // Системный декодер может видеть альтернативные теги MPEG-4. Проверяем,
+            // что удаление из ilst их действительно убрало, прежде чем заменить исходник.
+            guard !edit.fields.contains(where: { $0.value.isEmpty && result.fields[$0.key] != nil }) else {
+                throw Failure.unsupportedLayout
+            }
+            if case .remove = edit.artwork, try read(temporary).artwork != nil {
+                throw Failure.unsupportedLayout
+            }
+        }
         let freshURL = URL(fileURLWithPath: url.path)
         let after = try freshURL.resourceValues(forKeys: keys)
         let currentLinks = try linkCount()
@@ -136,9 +137,23 @@ public enum AudioMetadataFile {
         return result
     }
 
-    private static func readContainer(_ url: URL, _ file: FileHandle) throws -> AudioTagContainer {
-        guard let format = AudioFormat(url: url) else { throw Failure.unsupportedLayout }
-        return try readContainer(format, file)
+    private static func writePrefix(_ edit: AudioTagEdit, format: AudioFormat, source: URL,
+                                    destination: URL) throws {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let container = try readContainer(format, input)
+        let end = try input.seekToEnd()
+        guard end > container.audioOffset else { throw Failure.damaged }
+        let prefix = try container.applying(edit)
+        guard prefix.count <= maximumMetadata else { throw Failure.tooLarge }
+
+        try prefix.write(to: destination)
+        let output = try FileHandle(forWritingTo: destination)
+        defer { try? output.close() }
+        try output.seekToEnd()
+        try input.copyTagBytes(from: container.audioOffset, count: end - container.audioOffset, to: output)
+        try output.synchronize()
+        try output.close()
     }
 
     private static func readContainer(_ format: AudioFormat, _ file: FileHandle) throws -> AudioTagContainer {
@@ -157,6 +172,17 @@ protocol AudioTagContainer {
 }
 
 extension FileHandle {
+    /// Копирует диапазон без загрузки аудиоданных целиком и сообщает об обрыве входа.
+    func copyTagBytes(from offset: UInt64, count: UInt64, to output: FileHandle) throws {
+        try seek(toOffset: offset)
+        var remaining = count
+        while remaining > 0 {
+            let chunk = try readTagBytes(Int(min(remaining, 1_048_576)))
+            try output.write(contentsOf: chunk)
+            remaining -= UInt64(chunk.count)
+        }
+    }
+
     /// Читаем точное количество байтов, отличая обрезанный заголовок от пустых полей.
     func readTagBytes(_ count: Int) throws -> Data {
         var result = Data()

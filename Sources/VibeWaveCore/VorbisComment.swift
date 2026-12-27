@@ -7,16 +7,22 @@ struct VorbisComment {
     let values: [Data]
 
     init(_ data: Data, allowTrailing: Bool = false) throws {
+        let (comment, length) = try Self.decodePrefix(data)
+        guard allowTrailing || length == data.count else { throw AudioMetadataFile.Failure.damaged }
+        self = comment
+    }
+
+    /// Возвращает смещение после метаданных, чтобы при записи сохранить оставшуюся часть пакета.
+    static func decodePrefix(_ data: Data) throws -> (VorbisComment, Int) {
         var reader = TagByteReader(data)
-        vendor = try reader.lengthPrefixed(littleEndian: true)
+        let vendor = try reader.lengthPrefixed(littleEndian: true)
         let count = try reader.integer(4, littleEndian: true)
         guard count <= reader.remaining / 4 else { throw AudioMetadataFile.Failure.damaged }
+        // Даже пустые записи занимают память в Swift-массиве.
+        guard count <= 65_536 else { throw AudioMetadataFile.Failure.tooLarge }
         var result: [Data] = []
         for _ in 0..<count { result.append(try reader.lengthPrefixed(littleEndian: true)) }
-        if !allowTrailing {
-            guard reader.remaining == 0 else { throw AudioMetadataFile.Failure.damaged }
-        }
-        values = result
+        return (Self(vendor: vendor, values: result), reader.offset)
     }
 
     init(vendor: Data, values: [Data]) {
@@ -31,7 +37,7 @@ struct VorbisComment {
 
     func updated(_ edits: [AudioTagField: String], replayGain: ReplayGainValues?) -> Data {
         var result = values.filter { value in
-            guard let key = Self.split(value)?.0 else { return true }
+            guard let key = Self.rawKey(value) else { return true }
             if replayGain != nil && ReplayGainValues.Tag(rawValue: key) != nil { return false }
             guard let field = Self.field(for: key) else { return true }
             return edits[field] == nil

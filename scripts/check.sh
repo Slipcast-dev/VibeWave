@@ -20,7 +20,7 @@ swiftc -parse-as-library -c -wmo -module-name VibeWaveCore \
     $core_sources -o "$build_dir/VibeWaveCore.o" \
     -module-cache-path "$module_cache" -target "$target"
 swiftc -parse-as-library -I "$build_dir" -module-cache-path "$module_cache" -target "$target" \
-    $app_sources Checks/RegressionChecks.swift "$build_dir/VibeWaveCore.o" -o "$build_dir/checks"
+    $app_sources Checks/*.swift "$build_dir/VibeWaveCore.o" -o "$build_dir/checks"
 # Путь к .app необязателен: без сборки проверка иконки пропускается.
 app_bundle="$PWD/dist/VibeWave.app"
 print -r -- "Регрессионные проверки: $check_arch"

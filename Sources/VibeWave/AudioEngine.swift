@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 import os
 import VibeWaveCore
@@ -33,7 +34,12 @@ final class AudioEngine {
     private let eq = AVAudioUnitEQ(numberOfBands: EqualizerSettings.frequencies.count)
     /// Промежуточный микшер: его pan и volume применяются на входе основного микшера.
     private let balance = AVAudioMixerNode()
-    private let meter = LevelMeter()
+    private let spectrum = AudioSpectrum()
+    private var hasSpectrumTap = false
+    let outputDevices: AudioOutputDevices
+    /// Как только выбирался конкретный выход, смену системного устройства
+    /// нужно обрабатывать явно: AU мог уже перестать следовать за macOS.
+    private var hasConfiguredOutput = false
     private var source: AudioPCMSource?
     private var sourceURL: URL?
     private var activeInfo: Info?
@@ -59,7 +65,8 @@ final class AudioEngine {
     private var configurationObserver: NSObjectProtocol?
     private var tagGainCache: (url: URL, modified: Date?, values: ReplayGainValues?)?
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        outputDevices = AudioOutputDevices(defaults: defaults)
         engine.attach(player)
         engine.attach(normalizer)
         normalizer.bands[0].bypass = true
@@ -72,24 +79,22 @@ final class AudioEngine {
             band.bandwidth = 1 // октава
             band.bypass = false
         }
-        engine.connect(balance, to: engine.mainMixerNode, format: nil)
         balance.volume = volume
-        let meter = meter
-        balance.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in meter.update(buffer) }
         applyEqualizer()
         // Смена выхода (наушники, AirPods) останавливает движок: восстанавливаем позицию и состояние.
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             DispatchQueue.main.async { [weak self] in self?.recoverAfterConfigurationChange() }
         }
+        outputDevices.onRouteChange = { [weak self] in self?.recoverAfterConfigurationChange(retryPreferred: true) }
     }
 
     deinit {
         if let observer = configurationObserver {
             NotificationCenter.default.removeObserver(observer)
         }
-        balance.removeTap(onBus: 0)
         engine.stop()
+        if hasSpectrumTap { balance.removeTap(onBus: 0) }
         if let url = accessedURL { url.stopAccessingSecurityScopedResource() }
     }
 
@@ -123,7 +128,7 @@ final class AudioEngine {
             activeURL = url
             activeFormat = file.processingFormat
             plan = initialPlan
-            try connectAndStart(format: file.processingFormat)
+            try connectWithPreferredOutput(format: file.processingFormat)
             if let initialPlan = initialPlan, initialPlan.options.usesTransitions {
                 stream = AudioTransitionStream(plan: initialPlan, url: url, start: 0)
                 startFrame = 0
@@ -189,6 +194,7 @@ final class AudioEngine {
         stoppedTime = currentTime
         player.pause()
         isPlaying = false
+        spectrum.reset()
     }
 
     /// Последний кадр остаётся в расписании, чтобы перемотка в конец завершила трек.
@@ -222,6 +228,7 @@ final class AudioEngine {
     func unload() {
         resetSchedule()
         engine.stop()
+        removeSpectrumTap()
         source = nil
         sourceURL = nil
         activeInfo = nil
@@ -232,25 +239,97 @@ final class AudioEngine {
         startFrame = 0
         stoppedTime = 0
         normalizer.bypass = true
-        meter.reset()
         if let url = accessedURL { url.stopAccessingSecurityScopedResource() }
         accessedURL = nil
     }
 
-    /// Уровни левого и правого канала 0…1 для индикатора.
-    func meterLevels() -> (Double, Double) {
-        isPlaying ? meter.levels : (0, 0)
+    /// Отрисовка запрашивает спектр независимо от публикаций PlayerModel.
+    func spectrumBands() -> [SpectrumBand] {
+        isPlaying ? spectrum.read() : SpectrumBand.silence
+    }
+
+    /// Меняет выход только этого движка. Ошибка выбора не перезаписывает
+    /// настройки, а воспроизведение восстанавливается на предыдущем выходе.
+    func selectOutputDevice(_ uid: String?) throws {
+        guard uid != outputDevices.preferredUID || outputDevices.usingSystemFallback else { return }
+        let id = outputDevices.id(for: uid)
+        if uid != nil && id == nil { throw CocoaError(.featureUnsupported) }
+        let time = currentTime
+        let wasPlaying = isPlaying
+        do {
+            if let format = activeFormat {
+                try connectAndStart(format: format, output: id)
+                try restorePlayback(at: time, wasPlaying: wasPlaying)
+            } else {
+                try applyOutputDevice(id)
+            }
+            outputDevices.savePreference(uid)
+            outputDevices.usingSystemFallback = false
+        } catch {
+            if let format = activeFormat {
+                do {
+                    try connectWithPreferredOutput(format: format)
+                    try restorePlayback(at: time, wasPlaying: wasPlaying)
+                } catch {
+                    onFailure?(error)
+                }
+            }
+            throw error
+        }
     }
 
     // MARK: Внутреннее
 
-    private func connectAndStart(format: AVAudioFormat) throws {
+    private func applyOutputDevice(_ id: AudioDeviceID?) throws {
+        guard id != nil || hasConfiguredOutput else { return }
+        guard let target = id ?? AudioOutputDevices.systemDefaultID() else {
+            throw CocoaError(.featureUnsupported)
+        }
+        let unit = engine.outputNode.auAudioUnit
+        if unit.deviceID != target { try unit.setDeviceID(target) }
+        hasConfiguredOutput = true
+    }
+
+    private func connectWithPreferredOutput(format: AVAudioFormat) throws {
+        let uid = outputDevices.preferredUID
+        let id = outputDevices.id(for: uid)
+        do {
+            try connectAndStart(format: format, output: id)
+            outputDevices.usingSystemFallback = uid != nil && id == nil
+        } catch where id != nil {
+            audioEngineLogger.error("Could not start on preferred audio output: \(error.localizedDescription)")
+            try connectAndStart(format: format, output: nil)
+            outputDevices.usingSystemFallback = true
+        }
+    }
+
+    private func connectAndStart(format: AVAudioFormat, output: AudioDeviceID?) throws {
         engine.stop()
+        removeSpectrumTap()
+        try applyOutputDevice(output)
+        let hardwareFormat = engine.outputNode.outputFormat(forBus: 0)
+        guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 else {
+            throw CocoaError(.featureUnsupported)
+        }
+        engine.connect(balance, to: engine.mainMixerNode, format: nil)
+        balance.volume = volume
+        balance.pan = pan
         engine.connect(player, to: normalizer, format: format)
         engine.connect(normalizer, to: eq, format: format)
         engine.connect(eq, to: balance, format: format)
+        // При смене выхода могут измениться частота и число каналов.
+        // Подключаем отвод после настройки формата всего графа.
+        let spectrumInput = spectrum.input
+        balance.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in spectrumInput.append(buffer) }
+        hasSpectrumTap = true
         engine.prepare()
         try engine.start()
+    }
+
+    private func removeSpectrumTap() {
+        guard hasSpectrumTap else { return }
+        balance.removeTap(onBus: 0)
+        hasSpectrumTap = false
     }
 
     private func openNativeFile(_ url: URL) throws {
@@ -288,6 +367,7 @@ final class AudioEngine {
         let waitForFeeder = decoding && (stream is AudioSourceFeeder)
         generation += 1
         player.stop()
+        spectrum.reset()
         stream = nil
         decoding = false
         streamDone = false
@@ -393,18 +473,31 @@ final class AudioEngine {
         for (band, gain) in zip(eq.bands, equalizer.gains) { band.gain = gain }
     }
 
-    private func recoverAfterConfigurationChange() {
+    private func restorePlayback(at time: Double, wasPlaying: Bool) throws {
+        isPlaying = false
+        try seekInternal(to: time)
+        if wasPlaying {
+            guard play() else { throw CocoaError(.featureUnsupported) }
+            onRecovered?(time)
+        }
+    }
+
+    private func recoverAfterConfigurationChange(retryPreferred: Bool = false) {
         guard let format = activeFormat else { return }
+        let preferred = outputDevices.id(for: outputDevices.preferredUID)
+        let fallback = outputDevices.usingSystemFallback && !retryPreferred
+        let target = (fallback ? nil : preferred) ?? (hasConfiguredOutput ? AudioOutputDevices.systemDefaultID() : nil)
+        // Смена устройства сама может прислать уведомление после успешного запуска.
+        // Если выход уже правильный и граф работает, второй перезапуск не нужен.
+        if engine.isRunning && (target == nil || target == engine.outputNode.auAudioUnit.deviceID) {
+            outputDevices.usingSystemFallback = outputDevices.preferredUID != nil && (preferred == nil || fallback)
+            return
+        }
         let time = currentTime
         let wasPlaying = isPlaying
-        isPlaying = false
         do {
-            try connectAndStart(format: format)
-            try seekInternal(to: time)
-            if wasPlaying {
-                guard play() else { throw CocoaError(.featureUnsupported) }
-                onRecovered?(time)
-            }
+            try connectWithPreferredOutput(format: format)
+            try restorePlayback(at: time, wasPlaying: wasPlaying)
         } catch {
             stoppedTime = time
             onFailure?(error)
@@ -412,27 +505,4 @@ final class AudioEngine {
     }
 }
 
-/// Уровни каналов из отвода микшера. Буферы приходят из потока звука, чтение — с главного.
-private final class LevelMeter: Sendable {
-    private let current = OSAllocatedUnfairLock(initialState: (0.0, 0.0))
-
-    var levels: (Double, Double) { current.withLock { $0 } }
-
-    func reset() { current.withLock { $0 = (0, 0) } }
-
-    func update(_ buffer: AVAudioPCMBuffer) {
-        guard let data = buffer.floatChannelData, buffer.frameLength > 0 else { return }
-        let frames = Int(buffer.frameLength)
-        let channels = max(1, Int(buffer.format.channelCount))
-        func level(_ channel: Int) -> Double {
-            let samples = data[min(channel, channels - 1)]
-            var sum: Float = 0
-            for index in 0..<frames { sum += samples[index] * samples[index] }
-            let decibels = 20 * log10(max(sqrt(sum / Float(frames)), 1e-7))
-            // Шкала как у прежнего индикатора: −50 дБ…0 дБ → 0…1.
-            return max(0, min(1, (Double(decibels) + 50) / 50))
-        }
-        let value = (level(0), level(1))
-        current.withLock { $0 = value }
-    }
-}
+private let audioEngineLogger = Logger(subsystem: "local.vibewave.player", category: "audio")

@@ -80,6 +80,14 @@ public struct ShuffleOrder: Codable {
         return next
     }
 
+    /// Следующий пользовательский трек предшествует оставшемуся случайному порядку.
+    public mutating func prioritize(_ id: UUID) {
+        guard members.contains(id) else { return }
+        forward.removeAll { $0 == id }
+        pending.removeAll { $0 == id }
+        forward.append(id)
+    }
+
     public mutating func retreat(from current: UUID) -> UUID? {
         guard let previous = past.popLast() else { return nil }
         if members.contains(current) { forward.append(current) }

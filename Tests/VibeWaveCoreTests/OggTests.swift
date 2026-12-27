@@ -24,12 +24,12 @@ final class OggTests: XCTestCase {
 
     // MARK: Реестр и разметка
 
-    func testRegistryAcceptsOggExtensionsAsReadOnlyTags() {
+    func testRegistryAcceptsOggExtensionsForWritableTags() {
         for name in ["a.ogg", "b.oga", "c.opus", "D.OPUS"] {
             XCTAssertEqual(AudioFormat(url: URL(fileURLWithPath: "/tmp/\(name)")), .ogg, name)
         }
         XCTAssertTrue(AudioFormat.ogg.readsTags)
-        XCTAssertFalse(AudioFormat.ogg.writesTags)
+        XCTAssertTrue(AudioFormat.ogg.writesTags)
         XCTAssertEqual(AudioFormat.ogg.contentTypes.map(\.identifier), ["org.xiph.ogg-audio"])
         XCTAssertTrue(Track.accepts(URL(fileURLWithPath: "/tmp/song.opus")))
     }
@@ -271,7 +271,6 @@ final class OggTests: XCTestCase {
         XCTAssertEqual(tags.artwork?.mime, "image/png")
         XCTAssertEqual(tags.artwork?.width, 2)
         XCTAssertNil(try AudioMetadataFile.read(url, includeArtwork: false).artwork)
-        XCTAssertThrowsError(try AudioMetadataFile.write({ var edit = AudioTagEdit(); edit.fields = [.title: "x"]; return edit }(), to: url))
     }
 
     func testVorbisTagsAndReplayGain() throws {
@@ -282,6 +281,52 @@ final class OggTests: XCTestCase {
         XCTAssertEqual(tags.replayGain.trackGain, -2.25)
         XCTAssertEqual(tags.replayGain.trackPeak, 0.5)
         XCTAssertNil(tags.artwork)
+    }
+
+
+    func testWriteOpusAndVorbisPreservesPCMAndChainedTail() throws {
+        let artwork = try XCTUnwrap(AudioMetadataFile.read(fixtures.appendingPathComponent("tone.opus")).artwork)
+        let chainedTail = try Data(contentsOf: fixtures.appendingPathComponent("sweep.opus"))
+        let gain = ReplayGainValues(trackGain: -4.125, albumGain: 2.25, trackPeak: 0.5)
+        for name in ["tone.opus", "tone.ogg"] {
+            let original = fixtures.appendingPathComponent(name)
+            let target = folder.appendingPathComponent(name)
+            let expected = try samples(OggAudioSource(url: original))
+            let serialTail = OggTestWriter.reserialized(chainedTail, serial: 77)
+            try (Data(contentsOf: original) + serialTail).write(to: target)
+            let initial = try AudioMetadataFile.read(target)
+
+            var edit = AudioTagEdit()
+            // Два допустимых поля в сумме превышают размер одной страницы Ogg.
+            edit.fields = [.title: "новое название", .artist: "", .comment: String(repeating: "a", count: 60_000),
+                           .albumArtist: String(repeating: "b", count: 10_000), .disc: "2/4"]
+            edit.artwork = .replace(artwork)
+            edit.replayGain = gain
+            let written = try AudioMetadataFile.write(edit, to: target)
+            XCTAssertEqual(written.fields[.title], edit.fields[.title])
+            XCTAssertEqual(written.fields[.albumArtist], edit.fields[.albumArtist])
+            XCTAssertEqual(written.fields[.comment], edit.fields[.comment])
+            XCTAssertEqual(written.fields[.disc], "2/4")
+            XCTAssertNil(written.fields[.artist])
+            XCTAssertEqual(written.fields[.album], initial.fields[.album])
+            XCTAssertEqual(written.replayGain, gain)
+            XCTAssertEqual(try AudioMetadataFile.read(target).artwork, artwork)
+            XCTAssertEqual(try samples(OggAudioSource(url: target)), expected)
+            XCTAssertTrue(try Data(contentsOf: target).suffix(serialTail.count) == serialTail)
+
+            var remove = AudioTagEdit()
+            remove.fields = [.title: "", .comment: "", .albumArtist: ""]
+            remove.artwork = .remove
+            remove.replayGain = ReplayGainValues()
+            _ = try AudioMetadataFile.write(remove, to: target)
+            let after = try AudioMetadataFile.read(target)
+            XCTAssertNil(after.fields[.title])
+            XCTAssertNil(after.fields[.comment])
+            XCTAssertNil(after.artwork)
+            XCTAssertTrue(after.replayGain.isEmpty)
+            XCTAssertEqual(try samples(OggAudioSource(url: target)), expected)
+            XCTAssertTrue(try Data(contentsOf: target).suffix(serialTail.count) == serialTail)
+        }
     }
 
     // MARK: Вспомогательное

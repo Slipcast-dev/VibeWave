@@ -34,7 +34,8 @@ jobs:
       - name: Verify signature and architectures
         run: |
           codesign --verify --strict --verbose=2 dist/VibeWave.app
-          lipo dist/VibeWave.app/Contents/MacOS/VibeWave -verify_arch arm64 x86_64
+          archs=" $(lipo -archs dist/VibeWave.app/Contents/MacOS/VibeWave) "
+          [[ "$archs" == *" arm64 "* && "$archs" == *" x86_64 "* ]]
       # Интеграционные проверки модели, импорта MP3/FLAC, папок, drag and drop и окна.
       # Используют временную библиотеку и фикстуры из Checks/Fixtures.
       # У раннера нет видеокарты: окно SwiftUI не может отрисоваться через Metal,

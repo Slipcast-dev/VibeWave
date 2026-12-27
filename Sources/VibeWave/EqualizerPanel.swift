@@ -11,14 +11,15 @@ struct EqualizerPanel: View {
     @ObservedObject var model: PlayerModel
     let theme: PlayerTheme
     @ObservedObject private var presets: EqualizerPresetLibrary
-    @State private var managesPresets = false
+    let onManagePresets: () -> Void
     @ObservedObject private var languages = LanguageSettings.shared
     private var s: Strings { languages.strings }
     private let range = Double(EqualizerSettings.gainRange.lowerBound)...Double(EqualizerSettings.gainRange.upperBound)
 
-    init(model: PlayerModel, theme: PlayerTheme) {
+    init(model: PlayerModel, theme: PlayerTheme, onManagePresets: @escaping () -> Void) {
         self.model = model
         self.theme = theme
+        self.onManagePresets = onManagePresets
         _presets = ObservedObject(wrappedValue: model.userEqualizerPresets)
     }
 
@@ -48,9 +49,6 @@ struct EqualizerPanel: View {
             .padding(8)
             .background(theme.panel).retroBevel(theme, sunken: true)
 
-            if managesPresets {
-                UserEqualizerPresetsPanel(model: model, library: presets)
-            }
         }
         .retroPanel()
         .foregroundColor(theme.foreground)
@@ -65,7 +63,7 @@ struct EqualizerPanel: View {
         let userPreset = current == nil ? presets.presets.first {
             $0.preamp == model.equalizer.preamp && $0.gains == model.equalizer.gains
         } : nil
-        let labels = UserEqualizerPresetLabels(language: languages.language)
+        let labels = s.userEqualizerPresets
         return RetroMenuButton(title: s.eqPresets) {
             var items = EqualizerPreset.allCases.map { preset in
                 RetroMenuButton.Item.action(s.eqPresetName(preset), checked: current == preset) {
@@ -79,7 +77,7 @@ struct EqualizerPanel: View {
                 }
             }
             if current == nil && userPreset == nil { items += [.separator, .action(s.eqCustom, checked: true) {}] }
-            items += [.separator, .action(labels.manage, checked: managesPresets) { managesPresets.toggle() }]
+            items += [.separator, .action(labels.manage, onManagePresets)]
             return items
         }
         .help(userPreset?.name ?? current.map(s.eqPresetName) ?? s.eqCustom)
@@ -129,12 +127,13 @@ struct EqualizerPanel: View {
     }
 }
 
-/// Управление остаётся в панели EQ. Отдельный режим выбора позволяет
-/// переименовать, экспортировать или удалить пресет, не меняя звук.
+/// Диалог сохраняет выбор и редактирование, пока открыт системный выбор файла.
 @MainActor
-private struct UserEqualizerPresetsPanel: View {
+struct EqualizerPresetsDialog: View {
+    @Environment(\.dismiss) private var dismiss
     let model: PlayerModel
     @ObservedObject var library: EqualizerPresetLibrary
+    var onClose: (() -> Void)? = nil
     @ObservedObject private var languages = LanguageSettings.shared
     @State private var selectedID: UUID?
     @State private var editing: NameEdit?
@@ -146,14 +145,24 @@ private struct UserEqualizerPresetsPanel: View {
 
     private enum NameEdit { case create, rename(UUID) }
 
-    private var labels: UserEqualizerPresetLabels { .init(language: languages.language) }
+    private var labels: UserEqualizerPresetLabels { languages.strings.userEqualizerPresets }
     private var selected: UserEqualizerPreset? {
         library.presets.first { $0.id == selectedID } ?? library.presets.first
     }
 
     var body: some View {
+        RetroDialog(title: labels.manage) {
+            controls
+        }
+        .frame(width: 470)
+        .interactiveDismissDisabled(busy)
+        .onReceive(NotificationCenter.default.publisher(for: .dismissPlayerSheet)) { _ in
+            if !busy { closeDialog() }
+        }
+    }
+
+    private var controls: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Divider()
             if let selected = selected {
                 RetroChoice(title: labels.collection,
                             selection: Binding(get: { self.selected?.id }, set: { selectedID = $0 }),
@@ -213,7 +222,17 @@ private struct UserEqualizerPresetsPanel: View {
                 Text(labels.message(error)).foregroundColor(.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            Divider()
+            HStack {
+                Spacer()
+                Button(languages.strings.closeWindow) { closeDialog() }.disabled(busy)
+            }
         }
+    }
+
+    private func closeDialog() {
+        if let onClose = onClose { onClose() }
+        else { dismiss() }
     }
 
     private func saveName(_ edit: NameEdit) {
@@ -235,8 +254,14 @@ private struct UserEqualizerPresetsPanel: View {
         picker.allowedContentTypes = [.json]
         picker.canChooseDirectories = false
         picker.allowsMultipleSelection = false
-        guard picker.runModal() == .OK, let url = picker.url else { return }
         busy = true
+        picker.begin { response in
+            guard response == .OK, let url = picker.url else { busy = false; return }
+            readPreset(at: url)
+        }
+    }
+
+    private func readPreset(at url: URL) {
         Task {
             defer { busy = false }
             do {
@@ -263,8 +288,14 @@ private struct UserEqualizerPresetsPanel: View {
         picker.title = labels.exportFile
         picker.allowedContentTypes = [.json]
         picker.nameFieldStringValue = "VibeWave-EQ.json"
-        guard picker.runModal() == .OK, let url = picker.url else { return }
         busy = true
+        picker.begin { response in
+            guard response == .OK, let url = picker.url else { busy = false; return }
+            writePreset(preset, to: url)
+        }
+    }
+
+    private func writePreset(_ preset: UserEqualizerPreset, to url: URL) {
         Task {
             defer { busy = false }
             do {
@@ -280,48 +311,12 @@ private struct UserEqualizerPresetsPanel: View {
 
     private func report(_ error: Error, fromFile: Bool = false) {
         if fromFile {
-            // Системный диалог может закрыть всплывающую панель EQ.
-            // Сообщение о файле показываем в основном окне.
-            model.error = (error as? UserEqualizerPresetError).map(labels.message) ?? error.localizedDescription
+            if let presetError = error as? UserEqualizerPresetError { failure = presetError }
+            else { model.error = error.localizedDescription }
         } else if let presetError = error as? UserEqualizerPresetError {
             failure = presetError
         } else {
             model.error = error.localizedDescription
-        }
-    }
-}
-
-private struct UserEqualizerPresetLabels {
-    let language: AppLanguage
-
-    private func text(_ russian: String, _ english: String) -> String { language == .ru ? russian : english }
-
-    var manage: String { text("Управление пресетами", "Manage Presets") }
-    var collection: String { text("Мои пресеты", "My Presets") }
-    var apply: String { text("Применить", "Apply") }
-    var rename: String { text("Переименовать…", "Rename…") }
-    var exportFile: String { text("Экспорт…", "Export…") }
-    var importFile: String { text("Импорт…", "Import…") }
-    var remove: String { text("Удалить", "Delete") }
-    var saveCurrent: String { text("Сохранить текущие настройки…", "Save Current Settings…") }
-    var name: String { text("Название пресета", "Preset Name") }
-    var save: String { text("Сохранить", "Save") }
-    var cancel: String { text("Отмена", "Cancel") }
-
-    func confirmRemoval(_ name: String) -> String {
-        text("Удалить пресет «\(name)»?", "Delete the preset “\(name)”?")
-    }
-
-    func message(_ error: UserEqualizerPresetError) -> String {
-        switch error {
-        case .invalidName: return text("Введите название длиной от 1 до 64 знаков.", "Enter a preset name with 1 to 64 characters.")
-        case .duplicateName: return text("Пресет с таким названием уже есть.", "A preset with this name already exists.")
-        case .invalidValues: return text("В пресете неверные значения полос или предусиления.", "The preset has invalid band gains or preamp.")
-        case .invalidFile: return text("Не удалось прочитать файл пресета VibeWave.", "Couldn’t read the VibeWave preset file.")
-        case .unsupportedVersion: return text("Эта версия файла пресета не поддерживается.", "This preset file version is unsupported.")
-        case .fileTooLarge: return text("Файл пресета слишком большой.", "The preset file is too large.")
-        case .libraryFull: return text("Достигнут предел в 128 пользовательских пресетов.", "The library already has 128 user presets.")
-        case .invalidLibrary: return text("Не удалось открыть сохранённые пресеты. Их данные сохранены.", "Couldn’t open the saved presets. Their data is still stored.")
         }
     }
 }

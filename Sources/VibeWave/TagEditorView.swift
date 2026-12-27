@@ -16,6 +16,7 @@ struct TagEditorView: View {
     @State private var failed: Set<UUID> = []
     @State private var edits = AudioTagEdit()
     @State private var preview: NSImage?
+    @State private var hasOriginalArtwork = false
     @State private var reading = true
     @State private var readingArtwork = false
     @State private var job: ImportJob?
@@ -31,13 +32,23 @@ struct TagEditorView: View {
     init(model: PlayerModel, tracks: [Track]) {
         self.model = model
         self.tracks = tracks
-        _selected = State(initialValue: Set(tracks.map(\.id)))
+        let selection = tracks.count == 1 ? tracks : tracks.filter(Self.isWritable)
+        _selected = State(initialValue: Set(selection.map(\.id)))
     }
 
-    private func isWritable(_ track: Track) -> Bool { AudioFormat(url: track.url)?.writesTags == true }
+    private static func isWritable(_ track: Track) -> Bool { AudioFormat(url: track.url)?.writesTags == true }
+    private func isWritable(_ track: Track) -> Bool { Self.isWritable(track) }
 
     private var selection: [Track] {
         tracks.filter { selected.contains($0.id) && !failed.contains($0.id) && (tracks.count == 1 || isWritable($0)) }
+    }
+
+    private var canRemoveArtwork: Bool {
+        switch edits.artwork {
+        case .replace: return true
+        case .remove: return false
+        case .unchanged: return tracks.count > 1 || hasOriginalArtwork
+        }
     }
 
     var body: some View {
@@ -78,7 +89,12 @@ struct TagEditorView: View {
                         }
                         if writable {
                             Button(s.chooseArtwork) { chooseArtwork() }
-                            Button(s.removeArtwork) { preview = nil; edits.artwork = .remove }
+                            Button(s.removeArtwork) {
+                                preview = nil
+                                edits.artwork = .remove
+                            }
+                            .disabled(readingArtwork || !canRemoveArtwork)
+                            .help(!canRemoveArtwork && !preferences.showArtwork ? s.enableArtworkToInspect : s.removeArtwork)
                         }
                     }
                     .frame(minWidth: 125)
@@ -112,7 +128,11 @@ struct TagEditorView: View {
         .interactiveDismissDisabled(job != nil)
         .task { await load() }
         .onDisappear { artworkTask?.cancel() }
-        .alert(languages.language == .ru ? "Записать изменения в файлы?" : "Write changes to the files?",
+        .onReceive(NotificationCenter.default.publisher(for: .dismissPlayerSheet)) { _ in
+            if confirmingSave { confirmingSave = false }
+            else if job == nil { dismiss() }
+        }
+        .alert(s.confirmTagWrite,
                isPresented: $confirmingSave) {
             Button(s.cancel, role: .cancel) {}
             Button(s.save) { save() }
@@ -124,14 +144,20 @@ struct TagEditorView: View {
         let mixed = values.count > 1
         let baseline = values.count == 1 ? values.first ?? "" : ""
         return HStack {
-            Toggle(s.tagFieldName(field), isOn: Binding(get: { edits.fields[field] != nil }, set: { enabled in
-                edits.fields[field] = enabled ? baseline : nil
-            }))
-            .frame(width: 132, alignment: .leading)
-            .disabled(!canWrite)
+            if tracks.count > 1 {
+                Toggle(s.tagFieldName(field), isOn: Binding(get: { edits.fields[field] != nil }, set: { enabled in
+                    edits.fields[field] = enabled ? baseline : nil
+                }))
+                .frame(width: 132, alignment: .leading)
+                .disabled(!canWrite)
+            } else {
+                Text(s.tagFieldName(field)).frame(width: 132, alignment: .leading)
+            }
             TextField(mixed && edits.fields[field] == nil ? s.mixedTags : s.tagFieldName(field),
-                      text: Binding(get: { edits.fields[field] ?? baseline }, set: { edits.fields[field] = $0 }))
-                .disabled(edits.fields[field] == nil)
+                      text: Binding(get: { edits.fields[field] ?? baseline }, set: { value in
+                          edits.fields[field] = tracks.count == 1 && value == baseline ? nil : value
+                      }))
+                .disabled(!canWrite || (tracks.count > 1 && edits.fields[field] == nil))
         }
     }
 
@@ -142,23 +168,28 @@ struct TagEditorView: View {
             var fields: [UUID: [AudioTagField: String]] = [:]
             var failed = Set<UUID>()
             var thumbnail: CGImage?
+            var hasArtwork = false
             for track in tracks {
                 if Task.isCancelled { break }
                 do {
                     let metadata = try TrackTagAccess.withURL(track) { try AudioMetadataFile.read($0, includeArtwork: includeArtwork) }
                     fields[track.id] = metadata.fields
-                    if let art = metadata.artwork { thumbnail = TrackTagAccess.thumbnail(art.data) }
+                    if let art = metadata.artwork {
+                        hasArtwork = true
+                        thumbnail = TrackTagAccess.thumbnail(art.data)
+                    }
                 } catch {
                     failed.insert(track.id)
                 }
             }
-            return (fields, failed, thumbnail)
+            return (fields, failed, thumbnail, hasArtwork)
         }
-        let (fields, failures, thumbnail) = await withTaskCancellationHandler(operation: { await task.value },
+        let (fields, failures, thumbnail, hasArtwork) = await withTaskCancellationHandler(operation: { await task.value },
                                                                               onCancel: { task.cancel() })
         guard !Task.isCancelled else { return }
         loaded = fields
         failed = failures
+        hasOriginalArtwork = hasArtwork
         if let thumbnail = thumbnail { preview = NSImage(cgImage: thumbnail, size: .zero) }
         reading = false
     }

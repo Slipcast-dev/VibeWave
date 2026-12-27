@@ -50,8 +50,9 @@ badge languages.svg "language" "RU | EN"
 badge swift.svg "Swift" "5.8+"
 
 if stars="$(gh api "repos/$repo" -q .stargazers_count 2>/dev/null)" &&
-   downloads="$(gh api --paginate --slurp "repos/$repo/releases?per_page=100" \
-       -q '[.[][].assets[] | select((.name | startswith("SHA256SUMS")) or .name == "update.json" | not) | .download_count] | add // 0' 2>/dev/null)" &&
+   downloads="$(gh api --paginate "repos/$repo/releases?per_page=100" \
+       -q '[.[].assets[] | select((.name | startswith("SHA256SUMS")) or .name == "update.json" | not) | .download_count] | add // 0' \
+       2>/dev/null | awk '{ total += $1 } END { printf "%.0f", total }')" &&
    [[ "$stars" =~ '^[0-9]+$' && "$downloads" =~ '^[0-9]+$' ]]; then
     badge stars.svg "★ stars" "$stars"
     badge downloads.svg "downloads" "$downloads"

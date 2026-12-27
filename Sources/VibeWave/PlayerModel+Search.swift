@@ -1,11 +1,18 @@
 import Foundation
 import VibeWaveCore
 
+/// Выдачу можно оставить на экране, пока уточняется запрос к тому же источнику.
+struct QueryResultContext: Equatable {
+    let sourceID: UUID?
+    let scope: SearchScope
+    let searching: Bool
+}
+
 extension PlayerModel {
     var selectedSmart: SmartPlaylist? { smartPlaylists.first { $0.id == selectedID } }
     var hasSearch: Bool { !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searchFilter.isActive }
     var showsQueryResults: Bool { hasSearch || selectedSmart != nil }
-    var displayedTracks: [Track] { showsQueryResults ? (queryReady ? queryResults.map(\.track) : []) : visibleTracks }
+    var displayedTracks: [Track] { showsQueryResults ? (hasQueryResultsSnapshot ? queryResults.map(\.track) : []) : visibleTracks }
 
     func saveSmartPlaylist(_ list: SmartPlaylist) {
         guard list.query.isValid, !list.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -23,6 +30,7 @@ extension PlayerModel {
 
     /// После редактирования файла или пересканирования папки перечитываем её метаданные.
     func invalidateQueryTags(for urls: [URL]) {
+        trackPresentation.invalidate(urls)
         for url in urls { queryTags.removeValue(forKey: url.standardizedFileURL) }
         scheduleQueries()
     }
@@ -33,7 +41,17 @@ extension PlayerModel {
         guard !suppressQueryScheduling else { return }
         queryTask?.cancel()
         queryReady = false
-        guard showsQueryResults || !smartPlaylists.isEmpty else { return }
+        let context = QueryResultContext(sourceID: selectedID, scope: searchScope, searching: hasSearch)
+        if !showsQueryResults || context != queryResultContext {
+            hasQueryResultsSnapshot = false
+            queryResults = []
+            queryResultContext = nil
+        }
+        isQueryUpdating = showsQueryResults
+        guard isQueryUpdating || !smartPlaylists.isEmpty else {
+            queryTask = nil
+            return
+        }
         queryTask = Task<Void, Never> { @MainActor [weak self] in
             do { try await Task<Never, Never>.sleep(nanoseconds: 160_000_000) } catch { return }
             guard let self = self, !Task.isCancelled else { return }
@@ -64,13 +82,11 @@ extension PlayerModel {
                     let fields: [AudioTagField: String]
                     if let value = tags[url] ?? cached[url] {
                         fields = value
-                    } else if let readFields = try? TrackTagAccess.withURL(track, {
-                        try AudioMetadataFile.read($0, includeArtwork: false).fields
-                    }) {
-                        fields = readFields
-                        tags[url] = readFields
                     } else {
-                        fields = [:]
+                        fields = (try? TrackTagAccess.withURL(track) {
+                            try AudioMetadataFile.read($0, includeArtwork: false).fields
+                        }) ?? [:]
+                        tags[url] = fields
                     }
                     return QueryRecord(track: track, sourceID: entry.sourceID, tags: fields,
                                        rating: activity.rating(for: url), history: activity.summaries[url.path])
@@ -111,10 +127,16 @@ extension PlayerModel {
             let (tags, counts, results) = await withTaskCancellationHandler(operation: { await work.value },
                                                                           onCancel: { work.cancel() })
             guard !Task.isCancelled else { return }
-            self.queryTags.merge(tags) { _, new in new }
+            self.queryTags.merge(tags) { _, refreshed in refreshed }
             self.smartCounts = counts
-            self.queryResults = results
+            if self.showsQueryResults {
+                self.queryResults = results
+                self.queryResultContext = context
+                self.hasQueryResultsSnapshot = true
+            }
+            self.isQueryUpdating = false
             self.queryReady = true
+            self.queryTask = nil
         }
     }
 }

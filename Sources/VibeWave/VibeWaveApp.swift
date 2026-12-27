@@ -126,9 +126,21 @@ final class VibeWaveAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVali
         edit.addItem(withTitle: s.menuCopy, action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: s.menuPaste, action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: s.menuSelectAll, action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: s.focusTrackSearch, action: #selector(focusSearch), keyEquivalent: "f").target = self
+        edit.addItem(withTitle: s.showPlayingTrack, action: #selector(revealPlayingTrack), keyEquivalent: "l").target = self
         let editItem = NSMenuItem(title: s.menuEdit, action: nil, keyEquivalent: ""); editItem.submenu = edit; main.addItem(editItem)
 
         let playbackMenu = NSMenu(title: s.menuPlayback)
+        let transport: [ShortcutAction] = [.playPause, .stop, .next, .previous, .seekForward, .seekBackward,
+                                           .volumeUp, .volumeDown, .mute]
+        for action in transport {
+            let item = playbackMenu.addItem(withTitle: action.title(in: LanguageSettings.shared.language),
+                                            action: #selector(performPlaybackMenuAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = action.rawValue
+        }
+        playbackMenu.addItem(.separator())
         playbackMenu.addItem(withTitle: s.shuffle, action: #selector(toggleShuffle), keyEquivalent: "").target = self
         let repeatMenu = NSMenu(title: s.repeatLabel)
         for (index, mode) in RepeatMode.allCases.enumerated() {
@@ -195,8 +207,33 @@ final class VibeWaveAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVali
     @objc private func exportPlaylist() { model.choosePlaylistExport() }
     @objc private func addFiles() { showPlayer(); model.importFiles() }
     @objc private func closePlayer() {
-        if let settings = settingsWindow?.window, settings.isKeyWindow { settings.close() }
-        else { playerWindow?.window?.close() }
+        guard let key = NSApp.modalWindow ?? NSApp.keyWindow else { playerWindow?.window?.close(); return }
+        // У modeless NSOpenPanel нет sheetParent, но Cancel должен вызвать completion.
+        if let panel = key as? NSSavePanel {
+            panel.cancel(nil)
+            return
+        }
+        if let sheet = key.attachedSheet ?? (key.sheetParent == nil ? nil : key) {
+            if let panel = sheet as? NSSavePanel { panel.cancel(nil) }
+            else { NotificationCenter.default.post(name: .dismissPlayerSheet, object: sheet) }
+        } else {
+            key.close()
+        }
+    }
+
+    @objc private func focusSearch() {
+        showPlayer()
+        NotificationCenter.default.post(name: .focusTrackSearch, object: nil)
+    }
+
+    @objc private func revealPlayingTrack() {
+        showPlayer()
+        NotificationCenter.default.post(name: .revealPlayingTrack, object: nil)
+    }
+
+    @objc private func performPlaybackMenuAction(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String, let action = ShortcutAction(rawValue: raw) else { return }
+        performShortcut(action)
     }
     @objc private func minimizePlayer() { playerWindow?.window?.miniaturize(nil) }
     @objc private func zoomPlayer() { playerWindow?.window?.zoom(nil) }
@@ -204,6 +241,17 @@ final class VibeWaveAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVali
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(addFiles) || menuItem.action == #selector(importPlaylist) { return !model.importing }
         if menuItem.action == #selector(exportPlaylist) { return model.selected != nil }
+        if menuItem.action == #selector(focusSearch) || menuItem.action == #selector(revealPlayingTrack) {
+            return playerWindow?.window?.attachedSheet == nil &&
+                (menuItem.action == #selector(focusSearch) || model.current != nil)
+        }
+        if menuItem.action == #selector(performPlaybackMenuAction(_:)),
+           let raw = menuItem.representedObject as? String, let action = ShortcutAction(rawValue: raw) {
+            switch action {
+            case .stop, .next, .previous, .seekForward, .seekBackward: return model.current != nil
+            default: break
+            }
+        }
         if menuItem.action == #selector(toggleShuffle) {
             menuItem.state = model.shuffleEnabled ? .on : .off
         }

@@ -87,8 +87,10 @@ struct RetroSlider: View {
     var range: ClosedRange<Double> = 0...1
     let theme: PlayerTheme
     var onEditingChanged: ((Bool) -> Void)? = nil
+    var onEditingCancelled: (() -> Void)? = nil
     var doubleTapValue: Double? = nil
     @State private var dragging = false
+    @GestureState private var tracking = false
     @Environment(\.isEnabled) private var enabled
 
     private var fraction: Double {
@@ -98,7 +100,6 @@ struct RetroSlider: View {
     var body: some View {
         GeometryReader { geometry in
             let travel = max(1, geometry.size.width - 14)
-            let minDistance: CGFloat = doubleTapValue == nil ? 0 : 2
             ZStack(alignment: .leading) {
                 Rectangle().fill(theme.panel).frame(height: 5).retroBevel(theme, sunken: true)
                 Rectangle().fill(theme.panel).frame(width: 14, height: 22)
@@ -108,33 +109,33 @@ struct RetroSlider: View {
             }
             .frame(height: geometry.size.height)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: minDistance)
+            .gesture(DragGesture(minimumDistance: doubleTapValue == nil ? 0 : 3)
+                .updating($tracking) { _, state, _ in state = true }
                 .onChanged { event in
                     guard enabled else { return }
                     if !dragging {
                         dragging = true
                         onEditingChanged?(true)
                     }
-                    let progress = min(1, max(0, (event.location.x - 7) / travel))
-                    value = range.lowerBound + progress * (range.upperBound - range.lowerBound)
+                    update(from: event.location.x, travel: travel)
                 }
                 .onEnded { event in
-                    guard enabled else { return }
-                    let progress = min(1, max(0, (event.location.x - 7) / travel))
-                    value = range.lowerBound + progress * (range.upperBound - range.lowerBound)
+                    guard enabled else { cancelDrag(); return }
+                    update(from: event.location.x, travel: travel)
                     if dragging {
                         dragging = false
                         onEditingChanged?(false)
                     }
                 })
-            .simultaneousGesture(TapGesture(count: 2).onEnded {
-                guard enabled, let reset = doubleTapValue else { return }
-                value = min(range.upperBound, max(range.lowerBound, reset))
-            })
+            .retroSliderTaps(enabled: enabled, reset: doubleTapValue.map { resetValue in
+                { value = min(range.upperBound, max(range.lowerBound, resetValue)) }
+            }) { location in update(from: location.x, travel: travel) }
         }
         .frame(height: 24)
         .opacity(enabled ? 1 : 0.5)
         .focusable(enabled)
+        .onChange(of: enabled) { if !$0 { cancelDrag() } }
+        .onChange(of: tracking) { if !$0 { cancelDrag() } }
         .onMoveCommand { direction in
             guard enabled else { return }
             if direction == .left || direction == .down { adjust(-1) }
@@ -151,6 +152,17 @@ struct RetroSlider: View {
             }
         }
     }
+    private func cancelDrag() {
+        guard dragging else { return }
+        dragging = false
+        onEditingCancelled?()
+    }
+
+    private func update(from x: CGFloat, travel: CGFloat) {
+        let progress = min(1, max(0, (x - 7) / travel))
+        value = range.lowerBound + progress * (range.upperBound - range.lowerBound)
+    }
+
     private func adjust(_ direction: Double) {
         let step = (range.upperBound - range.lowerBound) / 100
         value = min(range.upperBound, max(range.lowerBound, value + direction * step))
@@ -191,12 +203,12 @@ struct RetroVerticalSlider: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 2).onChanged { event in
-                guard enabled else { return }
-                let progress = 1 - min(1, max(0, (event.location.y - thumb / 2) / travel))
-                set(range.lowerBound + progress * (range.upperBound - range.lowerBound))
+            .gesture(DragGesture(minimumDistance: 3).onChanged {
+                if enabled { update(from: $0.location.y, thumb: thumb, travel: travel) }
             })
-            .simultaneousGesture(TapGesture(count: 2).onEnded { if enabled { set(zero) } })
+            .retroSliderTaps(enabled: enabled, reset: { set(zero) }) { location in
+                update(from: location.y, thumb: thumb, travel: travel)
+            }
         }
         .opacity(enabled ? 1 : 0.5)
         .focusable(enabled)
@@ -217,8 +229,31 @@ struct RetroVerticalSlider: View {
         }
     }
 
+    private func update(from y: CGFloat, thumb: CGFloat, travel: CGFloat) {
+        let progress = 1 - min(1, max(0, (y - thumb / 2) / travel))
+        set(range.lowerBound + progress * (range.upperBound - range.lowerBound))
+    }
+
     private func set(_ newValue: Double) {
         value = min(range.upperBound, max(range.lowerBound, newValue))
+    }
+}
+
+private extension View {
+    /// Сброс и одиночный клик взаимоисключающие. Перетаскивание начинает менять значение сразу после сдвига.
+    @ViewBuilder
+    func retroSliderTaps(enabled: Bool, reset: (() -> Void)?, adjust: @escaping (CGPoint) -> Void) -> some View {
+        if let reset = reset {
+            simultaneousGesture(SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture()).onEnded {
+                guard enabled else { return }
+                switch $0 {
+                case .first: reset()
+                case .second(let tap): adjust(tap.location)
+                }
+            })
+        } else {
+            self
+        }
     }
 }
 

@@ -38,7 +38,15 @@ enum PlaybackSource: Equatable, Codable {
 @MainActor
 final class PlayerModel: NSObject, ObservableObject {
     @Published var playlists: [Playlist] = [] { didSet { libraryChanged() } }
-    @Published var folders: [MusicFolder] = [] { didSet { libraryChanged() } }
+    @Published var folders: [MusicFolder] = [] {
+        didSet {
+            libraryChanged()
+            updateFolderMonitors()
+        }
+    }
+    let watchFolders: Bool
+    var folderMonitors: [UUID: FolderMonitor] = [:]
+    var pendingFolderScans: Set<UUID> = []
     /// Ручной порядок раздела «Вся музыка» без группировки.
     @Published var libraryOrder: [UUID] = [] { didSet { libraryChanged() } }
     /// Группировка общего списка по плейлистам и папкам; влияет и на очередь.
@@ -58,6 +66,9 @@ final class PlayerModel: NSObject, ObservableObject {
     @Published var searchScope: SearchScope { didSet { scheduleQueries() } }
     @Published var searchFilter = LibraryQuery() { didSet { scheduleQueries() } }
     @Published var queryReady = false
+    @Published var hasQueryResultsSnapshot = false
+    @Published var isQueryUpdating = false
+    var queryResultContext: QueryResultContext?
     @Published var queryResults: [QueryRecord] = []
     @Published var smartCounts: [UUID: Int] = [:]
     @Published var searchOptions: SearchOptions {
@@ -68,6 +79,8 @@ final class PlayerModel: NSObject, ObservableObject {
     }
     var queryTask: Task<Void, Never>?
     var queryTags: [URL: [AudioTagField: String]] = [:]
+    let trackPresentation = TrackPresentation()
+    var upNext: [Track] = []
     @Published var current: Track?
     @Published var playing = false
     @Published var restorePlaybackOnLaunch: Bool {
@@ -142,14 +155,23 @@ final class PlayerModel: NSObject, ObservableObject {
     }
     @Published var duration: Double = 0
     @Published var volume: Double = 0.75 {
-        didSet { engine.volume = muted ? 0 : Float(volume) }
+        didSet {
+            engine.volume = muted ? 0 : Float(volume)
+            playbackDefaults.set(volume, forKey: "playback.volume")
+        }
     }
     @Published var muted = false {
-        didSet { engine.volume = muted ? 0 : Float(volume) }
+        didSet {
+            engine.volume = muted ? 0 : Float(volume)
+            playbackDefaults.set(muted, forKey: "playback.muted")
+        }
     }
     /// Баланс каналов: -1 левый, 0 центр, 1 правый.
     @Published var balance: Double = 0 {
-        didSet { engine.pan = Float(balance) }
+        didSet {
+            engine.pan = Float(balance)
+            playbackDefaults.set(balance, forKey: "playback.balance")
+        }
     }
     /// Эквалайзер применяется сразу, в том числе к играющему треку, и сохраняется в настройках.
     @Published var equalizer = PlayerModel.loadEqualizer() {
@@ -191,12 +213,14 @@ final class PlayerModel: NSObject, ObservableObject {
     private var canSave = true
 
     override convenience init() {
-        self.init(supportDirectory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0])
+        self.init(supportDirectory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0],
+                  watchFolders: true)
     }
 
     /// Отдельный каталог позволяет проверять переносы и миграцию, не трогая библиотеку пользователя.
-    init(supportDirectory support: URL, playbackDefaults: UserDefaults = .standard) {
+    init(supportDirectory support: URL, playbackDefaults: UserDefaults = .standard, watchFolders: Bool = false) {
         self.playbackDefaults = playbackDefaults
+        self.watchFolders = watchFolders
         restorePlaybackOnLaunch = playbackDefaults.bool(forKey: "playback.restoreSession")
         playbackSessionStore = PlaybackSessionStore(url: support.appendingPathComponent("VibeWave/playback-session.json"))
         userEqualizerPresets = EqualizerPresetLibrary(defaults: playbackDefaults)
@@ -220,9 +244,17 @@ final class PlayerModel: NSObject, ObservableObject {
         shuffleEnabled = playbackDefaults.bool(forKey: "playback.shuffle")
         repeatMode = playbackDefaults.string(forKey: "playback.repeat").flatMap(RepeatMode.init(rawValue:)) ?? .off
         store = LibraryStore(url: support.appendingPathComponent("VibeWave/library.json"))
-        engine = AudioEngine()
+        engine = AudioEngine(defaults: playbackDefaults)
         super.init()
-        engine.volume = Float(volume)
+        if let saved = playbackDefaults.object(forKey: "playback.volume") as? Double, saved.isFinite {
+            volume = min(1, max(0, saved))
+        }
+        muted = playbackDefaults.bool(forKey: "playback.muted")
+        if let saved = playbackDefaults.object(forKey: "playback.balance") as? Double, saved.isFinite {
+            balance = min(1, max(-1, saved))
+        }
+        engine.volume = muted ? 0 : Float(volume)
+        engine.pan = Float(balance)
         engine.equalizer = equalizer
         engine.onFinish = { [weak self] in self?.trackFinished() }
         engine.onFailure = { [weak self] error in self?.playbackLost(error) }

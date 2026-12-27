@@ -81,7 +81,10 @@ final class Updater: ObservableObject {
         guard !busy else { return }
         status = .checking
         do {
-            let manifest = try await fetchManifest()
+            guard let manifest = try await fetchManifest() else {
+                status = .noCompatibleUpdate
+                return
+            }
             guard AppVersion(manifest.version) != nil, AppVersion(manifest.minimumSystemVersion) != nil,
                   manifest.url.scheme?.lowercased() == "https", !(manifest.url.host?.isEmpty ?? true) else {
                 throw UpdateInstaller.Failure.download
@@ -117,9 +120,13 @@ final class Updater: ObservableObject {
         }
     }
 
-    private func fetchManifest() async throws -> UpdateManifest {
+    private func fetchManifest() async throws -> UpdateManifest? {
         let (data, response) = try await session.data(from: configuration.feedURL)
-        if let http = response as? HTTPURLResponse, http.statusCode != 200 { throw UpdateInstaller.Failure.download }
+        if let http = response as? HTTPURLResponse {
+            // У релиза для ручной установки нет манифеста.
+            if http.statusCode == 404 { return nil }
+            guard http.statusCode == 200 else { throw UpdateInstaller.Failure.download }
+        }
         guard data.count <= 1_048_576 else { throw UpdateInstaller.Failure.download }
         return try JSONDecoder().decode(UpdateManifest.self, from: data)
     }

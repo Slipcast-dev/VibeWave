@@ -49,8 +49,42 @@ extension PlayerModel {
         startQueue(queryResults.map(\.track), at: track)
     }
 
+    /// Явная правка очереди сохраняется как снимок, даже при смене просматриваемого раздела.
+    func playNext(_ track: Track) {
+        guard let current else {
+            upNext.removeAll { $0.url.standardizedFileURL == track.url.standardizedFileURL }
+            upNext.insert(track, at: 0)
+            return
+        }
+
+        var track = track
+        // Повтор того же файла — отдельная запись очереди; текущая позиция не меняется.
+        if track.id == current.id { track.id = UUID() }
+        var updated = queue.filter { $0.id != track.id }
+        if let index = updated.firstIndex(where: { $0.id == current.id }) {
+            updated.insert(track, at: index + 1)
+        } else {
+            updated.insert(contentsOf: [current, track], at: 0)
+        }
+        playbackSource = .snapshot
+        queue = updated
+        if shuffleEnabled {
+            shuffleOrder.update(queue.map(\.id), current: current.id)
+            shuffleOrder.prioritize(track.id)
+        }
+        configureAudio()
+    }
+
     func toggle() {
         guard engine.isLoaded else {
+            if let first = upNext.first {
+                var seen = Set(upNext.map { $0.url.standardizedFileURL })
+                let remaining = displayedTracks.filter { seen.insert($0.url.standardizedFileURL).inserted }
+                let tracks = upNext + remaining
+                playbackSource = .snapshot
+                startQueue(tracks, at: first)
+                return
+            }
             let tracks = displayedTracks
             guard let first = tracks.first else { return }
             if showsQueryResults { playQuery(first) }
@@ -113,10 +147,13 @@ extension PlayerModel {
             return
         }
         guard let index = queue.firstIndex(where: { $0.id == current.id }) else { return }
-        startTrack(queue[max(0, index - 1)])
+        let previousIndex = index > 0 ? index - 1 : repeatMode == .queue ? queue.count - 1 : 0
+        startTrack(queue[previousIndex])
     }
 
     func stop(preservingSession: Bool = false) {
+        upNext.removeAll()
+        trackPresentation.setCurrent(nil)
         if !preservingSession { clearPlaybackSession() }
         clearPlaybackState()
     }
@@ -133,11 +170,6 @@ extension PlayerModel {
         currentBitrate = 0
         currentSampleRate = 0
         currentChannels = 0
-    }
-
-    /// Уровни левого и правого канала 0…1 для индикатора; без воспроизведения — нули.
-    func meterLevels() -> (Double, Double) {
-        playing ? engine.meterLevels() : (0, 0)
     }
 
     // MARK: Восстановление сеанса
@@ -273,14 +305,22 @@ extension PlayerModel {
         currentSampleRate = info.sampleRate
         currentChannels = info.channels
         current = track
+        trackPresentation.setCurrent(track)
         duration = info.duration
     }
 
     // MARK: Внутреннее
 
     private func startQueue(_ tracks: [Track], at track: Track) {
+        let prioritized = upNext
+        upNext.removeAll()
         queue = tracks
-        if shuffleEnabled { shuffleOrder.reset(queue.map(\.id), startingAt: track.id) }
+        if shuffleEnabled {
+            shuffleOrder.reset(queue.map(\.id), startingAt: track.id)
+            if prioritized.first?.id == track.id {
+                for item in prioritized.dropFirst().reversed() { shuffleOrder.prioritize(item.id) }
+            }
+        }
         startTrack(track)
     }
 

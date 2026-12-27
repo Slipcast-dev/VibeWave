@@ -25,6 +25,7 @@ struct OggPage {
     let flags: UInt8
     let granule: Int64
     let serial: UInt32
+    let sequence: UInt32
     let lacing: [UInt8]
     let body: Data
 
@@ -96,7 +97,7 @@ final class OggFileReader {
         guard granule >= -1 else { throw OggFailure.damaged }
         return OggPage(offset: offset, size: headerSize + bodySize, flags: header[header.startIndex + 5],
                        granule: granule, serial: UInt32(header.littleEndianInteger(at: 14, bytes: 4)),
-                       lacing: lacing, body: body)
+                       sequence: UInt32(header.littleEndianInteger(at: 18, bytes: 4)), lacing: lacing, body: body)
     }
 
     /// Первая корректная страница, начинающаяся не раньше `offset` и до `limit`.

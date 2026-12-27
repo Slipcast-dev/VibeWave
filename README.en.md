@@ -2,7 +2,7 @@
 
 ![VibeWave — a minimal audio player for macOS](docs/assets/vibewave-banner-en.svg)
 
-[![Version 4.0.0](docs/assets/badges/version.svg)](https://github.com/Slipcast-dev/VibeWave/releases/tag/v4.0.0)
+[![Version 4.1.0](docs/assets/badges/version.svg)](https://github.com/Slipcast-dev/VibeWave/releases/tag/v4.1.0)
 ![macOS 13+](docs/assets/badges/macos.svg)
 ![Apple Silicon + Intel](docs/assets/badges/architecture.svg)
 ![Russian and English](docs/assets/badges/languages.svg)
@@ -14,20 +14,20 @@
 
 A lightweight local audio player for **macOS 13+** for MP3, FLAC, WAV, Wave64, AIFF, AAC, MPEG-4 Audio, CAF, AU, and Ogg (Opus, Vorbis). Windows 95–style interface, 10-band equalizer, Russian and English, auto-update. No accounts and no third-party dependencies; the app connects to GitHub to check for and download updates.
 
-[Download v4.0.0](https://github.com/Slipcast-dev/VibeWave/releases/tag/v4.0.0) · [Full documentation (Russian)](DOCUMENTATION.md) · [Changelog (Russian)](CHANGELOG.md) · [CI](https://github.com/Slipcast-dev/VibeWave/actions)
+[Download v4.1.0](https://github.com/Slipcast-dev/VibeWave/releases/tag/v4.1.0) · [Full documentation (Russian)](DOCUMENTATION.md) · [Changelog (Russian)](CHANGELOG.md) · [CI](https://github.com/Slipcast-dev/VibeWave/actions)
 
 ## Features
 
 - Play, pause, stop, previous/next track, seeking, volume and balance.
 - Shuffle, repeat queue, and repeat track. Change modes in the player, the Playback menu, or Settings (`⌘,`).
 - Import and export M3U, M3U8, and PLS. Drop playlists into the player, or use relative paths to move a playlist with its music.
-- MP3/FLAC tag and artwork editing, read-only MPEG-4 Audio and Ogg tags, local star ratings, and configurable listening history.
+- Tag and artwork editing for MP3, FLAC, MPEG-4 Audio and Ogg Opus/Vorbis, plus local ratings and listening history.
 - Section and library search, filters, sorting, and saved smart playlists.
 - **Equalizer:** 10 bands (32 Hz – 16 kHz, ±12 dB), preamp and 9 presets; the **EQ** button sits to the right of the playback controls.
-- Compact Windows 95–style player: time display, scrolling title, kbps/kHz and level meter, with the playlist below.
+- Compact Windows 95–style player: time display, scrolling title, kbps/kHz and a 19-band spectrum analyzer, with the playlist below.
 - “All Music”: playlists, folders and music outside playlists in one list, grouped by playlist or not.
-- Music folders (including subfolders) with scan progress and cancel.
-- Your own playback order by dragging rows; moving tracks between playlists.
+- Automatic updates for music folders, plus mixed imports of folders, audio files and playlists.
+- Multi-select, drag and drop, batch tag editing, and a Play Next command.
 - A temporary queue outside playlists: opening music never creates a playlist on its own.
 - **Russian and English interface:** the language follows the system; the **RU ▾ / EN ▾** button switches it without a restart.
 - One universal build for **Apple Silicon** and **Intel**.
@@ -49,16 +49,16 @@ Screenshots are rendered with test data, not a real music library.
 
 ![Release info: Apple Silicon and Intel, ad hoc signature](docs/assets/release-banner-en.svg)
 
-**[Release v4.0.0 and downloads](https://github.com/Slipcast-dev/VibeWave/releases/tag/v4.0.0)** are on GitHub. One build runs on **Apple Silicon (M1 and later)** and **Intel** Macs with macOS 13+.
+**[Release v4.1.0 and downloads](https://github.com/Slipcast-dev/VibeWave/releases/tag/v4.1.0)** are on GitHub. One build runs on **Apple Silicon (M1 and later)** and **Intel** Macs with macOS 13+.
 
-- `VibeWave-4.0.0-macos-universal.dmg` — disk image: open it and drag VibeWave to Applications.
-- `VibeWave-4.0.0-macos-universal.pkg` — installer that puts VibeWave in `/Applications`.
-- `VibeWave-4.0.0-macos-universal.zip` — the app in a ZIP archive.
+- `VibeWave-4.1.0-macos-universal.dmg` — disk image: open it and drag VibeWave to Applications.
+- `VibeWave-4.1.0-macos-universal.pkg` — installer that puts VibeWave in `/Applications`.
+- `VibeWave-4.1.0-macos-universal.zip` — the app in a ZIP archive.
 - `SHA256SUMS.txt` — checksums. Verify in the download folder: `shasum -a 256 -c SHA256SUMS.txt`.
 
 The app has a local **ad hoc** signature and is not notarized by Apple. On first launch macOS shows a warning: allow it in System Settings → Privacy & Security. Do not turn off macOS protection entirely.
 
-Versions before 2.0 cannot update themselves: install 2.0 manually once, and from then on VibeWave keeps itself up to date. Versions 2.x offer 4.0.0 on their own at launch.
+**Install 4.1.0 manually.** This release ships without a signed auto-update manifest.
 
 ## Auto-update
 
@@ -96,12 +96,16 @@ The DMG, PKG, ZIP, `SHA256SUMS.txt` and a signed `update.json` appear in `.relea
 5. Drag a **track row** and drop it before another row, or in the empty area at the bottom to move it to the end. “Move Up/Move Down” are also in the context menu.
 6. Click the time display to switch between elapsed and remaining time.
 7. **EQ** at the right end of the ⏮ ▶ ❚❚ ■ ⏭ row opens the equalizer. Use “Presets → Manage Presets” to save your bands and preamp or transfer a preset as JSON.
-8. **Settings → Audio** controls ReplayGain, gapless playback and crossfade. You can analyze the current view and separately confirm writing ReplayGain tags to MP3/FLAC files.
+8. **Settings → Audio** controls ReplayGain, gapless playback and crossfade. You can analyze the current view and confirm writing ReplayGain to files that support tag editing, and select an audio output device.
 9. **RU ▾ / EN ▾** next to “View” chooses the language: “System”, “Русский” or “English”. By default VibeWave uses the macOS language: Russian if it comes before English in the language list, otherwise English.
 10. The **⚙** button next to the language menu opens Settings (same as `⌘,`).
 11. The **Repeat** button cycles through off, queue, and track. The **Shuffle** button works independently.
 
 **Keyboard shortcuts:** Space — play/pause; `⌘O` — add files; `⌘W` — close the window; `⌘M` — minimize; `⌘Q` — quit. Use **Settings → Shortcuts** to enable and assign global shortcuts or control system media keys. **General** offers paused queue restoration and an option to quit when closing the player window.
+
+Press ⌘F to search or ⌘L to reveal the current track. Use ⌘-click to toggle a row, ⇧-click to select a range, the arrow keys to move, Return to play, and ⌫ to remove selected entries. Turn off single-click playback in **Settings → General** to select tracks before playing them.
+
+Use **“View ▾”** to keep the player on top or switch to compact mode. The arrow in the title bar toggles compact mode. ⌘W closes the active dialog or window.
 
 ## Data
 

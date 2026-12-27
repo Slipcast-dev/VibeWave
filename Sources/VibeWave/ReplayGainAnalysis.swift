@@ -199,8 +199,8 @@ extension PlayerModel {
                     return
                 }
                 guard !finalEdits.isEmpty else {
-                    self.gainReport = russian ? "В разделе нет актуальных результатов для MP3 или FLAC." :
-                        "There are no current MP3 or FLAC results in this view."
+                    self.gainReport = russian ? "В разделе нет актуальных результатов для файлов с редактируемыми тегами." :
+                        "There are no current results for files with writable tags in this view."
                     self.gainProgress = nil
                     self.gainJob = nil
                     return

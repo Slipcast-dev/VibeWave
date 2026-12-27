@@ -54,6 +54,27 @@ final class ShuffleOrderTests: XCTestCase {
         XCTAssertEqual(Set(played), Set(updated).subtracting([ids[0]]))
     }
 
+    func testPlayNextPreservesTheRestOfShuffleOrder() {
+        var order = ShuffleOrder()
+        order.reset(ids, startingAt: ids[0])
+        let priority = ids[3]
+        order.prioritize(priority)
+        order.prioritize(priority)
+
+        XCTAssertEqual(order.advance(from: ids[0], repeatingQueue: false), priority)
+        XCTAssertEqual(order.retreat(from: priority), ids[0])
+        XCTAssertEqual(order.advance(from: ids[0], repeatingQueue: false), priority)
+
+        var current = priority
+        var remaining: [UUID] = []
+        while let next = order.advance(from: current, repeatingQueue: false) {
+            remaining.append(next)
+            current = next
+        }
+        XCTAssertEqual(remaining.count, ids.count - 2)
+        XCTAssertEqual(Set(remaining), Set(ids).subtracting([ids[0], priority]))
+    }
+
     func testCodableKeepsRemainingOrder() throws {
         var order = ShuffleOrder()
         order.reset(ids, startingAt: ids[0])

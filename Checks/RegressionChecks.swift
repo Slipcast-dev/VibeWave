@@ -57,6 +57,8 @@ struct RegressionChecks {
         try checkPlaylistFileExchange(in: support, fixtures: fixtures)
         try checkTagsAndListening(in: support, fixtures: fixtures)
         try checkSearchAndSmartPlaylists(in: support, fixtures: fixtures)
+        try checkPlaylistInteractions(in: support, fixtures: fixtures)
+        try checkMixedImportAndFolderMonitoring(in: support, fixtures: fixtures)
         try checkNativeAudioFormats(in: support, fixtures: fixtures.deletingLastPathComponent()
             .appendingPathComponent("FormatFixtures", isDirectory: true))
         try checkOggPlayback(in: support, formats: fixtures.deletingLastPathComponent()
@@ -329,6 +331,11 @@ struct RegressionChecks {
                 waitFor { window.frame == visible }
                 window.zoom(nil)
                 waitFor { window.frame == original }
+                let wide = UserDefaults.standard.bool(forKey: "classic.showLibrary")
+                (window as? RetroWindow)?.updateLayout(libraryVisible: wide, compact: true, floating: true)
+                precondition(window.level == .floating && window.frame.height < original.height)
+                (window as? RetroWindow)?.updateLayout(libraryVisible: wide, compact: false, floating: false)
+                precondition(window.level == .normal && window.frame.height == original.height)
             }
             window.close()
             print("PASS: borderless key window, three connected caption buttons, maximize/restore")
@@ -640,15 +647,15 @@ struct RegressionChecks {
         let tags = try AudioMetadataFile.read(m4a)
         precondition(tags.fields[.title] == "Тест AAC" && tags.fields[.artist] == "VibeWave" && tags.artwork?.mime == "image/png")
         precondition(tracks.first { $0.url.lastPathComponent == "aac.m4a" }?.title == "Тест AAC")
+        let taggedCopy = root.appendingPathComponent("Writable.m4a")
+        try manager.copyItem(at: m4a, to: taggedCopy)
         var edit = AudioTagEdit()
-        edit.fields = [.title: "No overwrite"]
-        let original = try Data(contentsOf: m4a)
-        do {
-            _ = try AudioMetadataFile.write(edit, to: m4a)
-            preconditionFailure("M4A metadata is read-only")
-        } catch AudioMetadataFile.Failure.unsupportedLayout {}
-        let stillOriginal = try Data(contentsOf: m4a)
-        precondition(original == stillOriginal)
+        edit.fields = [.title: "Обновлённый AAC", .disc: "1/2"]
+        let saved = try AudioMetadataFile.write(edit, to: taggedCopy)
+        let stored = try AudioMetadataFile.read(taggedCopy)
+        precondition(saved.fields[.title] == edit.fields[.title] && stored.fields[.disc] == "1/2")
+        precondition(stored.artwork == tags.artwork)
+        _ = try AudioDecoding.open(taggedCopy)
 
         let damaged = root.appendingPathComponent("Damaged.wav")
         try Data("not audio".utf8).write(to: damaged)
@@ -670,7 +677,7 @@ struct RegressionChecks {
                      report.contains("Protected.m4p: \(model.strings.audioProtected)") &&
                      report.contains("Damaged.opus: \(model.strings.audioInvalid)"), report)
         precondition(AudioDecoding.message(OggFailure.unsupportedStream, strings: model.strings) == model.strings.audioUnsupportedCodec)
-        print("PASS: native formats, real codecs, seek/advance, aliases, folder/drop/Finder/playlist import, read-only M4A tags and errors")
+        print("PASS: native formats, real codecs, seek/advance, aliases, folder/drop/Finder/playlist import, writable M4A tags and errors")
     }
 
     /// Одинаковые правила используются для выдачи, умного списка и очереди при запуске.
@@ -700,6 +707,16 @@ struct RegressionChecks {
         model.searchText = "елка"
         waitFor { model.queryReady }
         precondition(model.displayedTracks.map(\.id) == [first.id])
+        model.searchText = "ел"
+        precondition(model.isQueryUpdating && model.hasQueryResultsSnapshot && model.displayedTracks == [first])
+        model.searchText = "елка"
+        waitFor { model.queryReady }
+        let cachedSection = model.queryTags
+        model.selectedID = secondList.id
+        precondition(!model.hasQueryResultsSnapshot && model.displayedTracks.isEmpty)
+        waitFor { model.queryReady }
+        precondition(cachedSection.keys.allSatisfy { model.queryTags[$0] != nil })
+        model.selectedID = firstList.id
         model.searchScope = .library
         waitFor { model.queryReady }
         precondition(model.displayedTracks.map(\.id) == [first.id, second.id])
@@ -1269,6 +1286,16 @@ struct RegressionChecks {
         precondition(model.volume == 0.5 && model.engine.volume == 0)
         model.muted = false
         precondition(model.engine.volume == 0.5)
+        model.muted = true
+        model.balance = -0.25
+        let restoredModel = PlayerModel(supportDirectory: support.appendingPathComponent("AppSettings"),
+                                        playbackDefaults: defaults)
+        precondition(restoredModel.volume == 0.5 && restoredModel.muted && restoredModel.balance == -0.25)
+        precondition(restoredModel.engine.volume == 0 && restoredModel.engine.pan == -0.25)
+        defaults.set("missing-device-for-check", forKey: AudioOutputDevices.preferenceKey)
+        let routedEngine = AudioEngine(defaults: defaults)
+        precondition(routedEngine.outputDevices.preferredUID == "missing-device-for-check")
+        precondition(routedEngine.outputDevices.id(for: "missing-device-for-check") == nil)
 
         let sessionConfiguration = URLSessionConfiguration.ephemeral
         sessionConfiguration.protocolClasses = [UpdateCheckStub.self]
@@ -1286,6 +1313,13 @@ struct RegressionChecks {
         precondition(updater.status == .noCompatibleUpdate, "Ручная проверка при отключённой автоматической")
         var failedConfiguration = configuration
         failedConfiguration.feedURL = url.appendingPathComponent("error")
+        var manualConfiguration = configuration
+        manualConfiguration.feedURL = url.deletingLastPathComponent().appendingPathComponent("manual.json")
+        let manual = Updater(model: model, configuration: manualConfiguration, session: session)
+        manual.checkNow()
+        waitFor { manual.status == .noCompatibleUpdate || manual.status == .failed }
+        precondition(manual.status == .noCompatibleUpdate, "Ручной выпуск без манифеста")
+
         let failed = Updater(model: model, configuration: failedConfiguration, session: session)
         failed.checkNow()
         waitFor { failed.status == .failed }
@@ -1405,6 +1439,12 @@ private final class UpdateCheckStub: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        if let url = request.url, url.path == "/manual.json",
+           let response = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil) {
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         guard let url = request.url, url.path == "/update.json" else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return

@@ -184,7 +184,7 @@ final class GlobalShortcuts: ObservableObject {
             for reference in refs { _ = UnregisterEventHotKey(reference) }
             if let handler = handler { _ = RemoveEventHandler(handler) }
         }
-        if Thread.isMainThread { cleanup() } else { DispatchQueue.main.async(execute: cleanup) }
+        if Thread.isMainThread { cleanup() } else { DispatchQueue.main.async(execute: DispatchWorkItem(block: cleanup)) }
     }
 
     func start(actionHandler: @escaping (ShortcutAction) -> Void) {

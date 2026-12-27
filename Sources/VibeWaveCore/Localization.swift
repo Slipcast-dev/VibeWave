@@ -43,6 +43,55 @@ public enum LanguagePreference: String, CaseIterable, Sendable {
 /// Все строки интерфейса. Каждый язык — полный экземпляр структуры,
 /// поэтому пропущенный перевод не скомпилируется.
 public struct Strings: Sendable {
+    public let userEqualizerPresets: UserEqualizerPresetLabels
+    public let muteSound: String
+    public let unmuteSound: String
+    public let compactPlayer: String
+    public let expandPlayer: String
+    public let alwaysOnTop: String
+    public let confirmTagWrite: String
+    public let enableArtworkToInspect: String
+    public let resetSearchSettings: String
+    public let resetHistorySettings: String
+    public let singleClickPlayback: String
+    public let interfaceLanguage: String
+    public let systemLanguageOption: String
+    public let restoreQueueAtLaunch: String
+    public let restoreQueuePausedHelp: String
+    public let quitWhenPlayerCloses: String
+    public let resetGeneralSettings: String
+    public let loadEmbeddedArtwork: String
+    public let confirmMetadataEdits: String
+    public let resetMetadataSettings: String
+    public let checkUpdatesAtLaunch: String
+    public let updateUnavailableHere: String
+    public let resetUpdateSettings: String
+    public let installedVersion: String
+    public let checkUpdatesNow: String
+    public let updateStatusChecking: String
+    public let updateStatusCurrent: String
+    public let updateStatusDeferred: String
+    public let updateStatusDownloading: String
+    public let updateStatusWaiting: String
+    public let updateStatusFailed: String
+    public let generalSettingsTab: String
+    public let audioSettingsTab: String
+    public let librarySettingsTab: String
+    public let metadataSettingsTab: String
+    public let shortcutSettingsTab: String
+    public let updateSettingsTab: String
+    public let audioProcessingTab: String
+    public let systemMediaControls: String
+    public let enableGlobalShortcuts: String
+    public let globalShortcutsHelp: String
+    public let resetShortcutsPrompt: String
+    public let restoreDefaultShortcuts: String
+    public let resetShortcuts: String
+    public let clearShortcutButton: String
+    public let clearShortcutHelp: String
+    public let pressShortcutKeys: String
+    public let assignShortcut: String
+    public let audioSettings: AudioSettingsStrings
     // Меню приложения
     public let menuAbout: String
     public let menuQuit: String
@@ -132,6 +181,10 @@ public struct Strings: Sendable {
     public let menuSelectAll: String
     public let settingsTitle: String
     public let menuSettings: String
+    public let showPlayingTrack: String
+    public let focusTrackSearch: String
+    public let playTrackNext: String
+    public let removeSelectedTracks: String
     public let menuPlayback: String
     public let shuffle: String
     public let repeatLabel: String
@@ -220,7 +273,7 @@ public struct Strings: Sendable {
     public let eqDecibels: @Sendable (Float) -> String
 
     // Список треков
-    public let trackHelp: @Sendable (String) -> String
+    public let trackHelp: @Sendable (String, Bool) -> String
     public let source: @Sendable (String) -> String
     public let moveUp: String
     public let moveDown: String
@@ -290,6 +343,55 @@ public struct Strings: Sendable {
     }
 
     public static let ru = Strings(
+        userEqualizerPresets: .init(language: .ru),
+        muteSound: "Выключить звук",
+        unmuteSound: "Включить звук",
+        compactPlayer: "Свернуть панель плеера",
+        expandPlayer: "Развернуть панель плеера",
+        alwaysOnTop: "Поверх всех окон",
+        confirmTagWrite: "Записать изменения в файлы?",
+        enableArtworkToInspect: "Включите предпросмотр обложек в настройках.",
+        resetSearchSettings: "Сбросить настройки поиска и вида",
+        resetHistorySettings: "Сбросить настройки истории",
+        singleClickPlayback: "Воспроизводить трек по одному клику",
+        interfaceLanguage: "Язык интерфейса",
+        systemLanguageOption: "Как в системе",
+        restoreQueueAtLaunch: "Восстанавливать очередь и позицию при запуске",
+        restoreQueuePausedHelp: "Трек откроется на паузе.",
+        quitWhenPlayerCloses: "Завершать приложение при закрытии окна плеера",
+        resetGeneralSettings: "Сбросить общие настройки",
+        loadEmbeddedArtwork: "Загружать встроенную обложку в редакторе",
+        confirmMetadataEdits: "Подтверждать запись тегов и обложек",
+        resetMetadataSettings: "Сбросить настройки метаданных",
+        checkUpdatesAtLaunch: "Проверять обновления при запуске",
+        updateUnavailableHere: "В этой сборке проверка обновлений недоступна.",
+        resetUpdateSettings: "Сбросить настройки обновлений",
+        installedVersion: "Установленная версия",
+        checkUpdatesNow: "Проверить сейчас",
+        updateStatusChecking: "Проверка обновлений…",
+        updateStatusCurrent: "Совместимых обновлений нет.",
+        updateStatusDeferred: "Установка отложена.",
+        updateStatusDownloading: "Загрузка и проверка обновления…",
+        updateStatusWaiting: "Обновление установится после остановки или выхода.",
+        updateStatusFailed: "Не удалось проверить или установить обновление.",
+        generalSettingsTab: "Общие",
+        audioSettingsTab: "Звук",
+        librarySettingsTab: "Медиатека",
+        metadataSettingsTab: "Метаданные и обложки",
+        shortcutSettingsTab: "Горячие клавиши",
+        updateSettingsTab: "Обновления",
+        audioProcessingTab: "Обработка звука",
+        systemMediaControls: "Системные медиаклавиши и Пункт управления",
+        enableGlobalShortcuts: "Глобальные сочетания",
+        globalShortcutsHelp: "Назначьте сочетание с ⌃, ⌥ или ⌘. Оно работает, когда VibeWave открыт в фоне.",
+        resetShortcutsPrompt: "Сбросить сочетания…",
+        restoreDefaultShortcuts: "Восстановить стандартные сочетания?",
+        resetShortcuts: "Сбросить сочетания",
+        clearShortcutButton: "Очистить",
+        clearShortcutHelp: "Очистить сочетание",
+        pressShortcutKeys: "Нажмите клавиши…",
+        assignShortcut: "Назначить…",
+        audioSettings: .ru,
         menuAbout: "О VibeWave",
         menuQuit: "Завершить VibeWave",
         menuFile: "Файл",
@@ -429,6 +531,10 @@ public struct Strings: Sendable {
         menuSelectAll: "Выделить всё",
         settingsTitle: "Настройки",
         menuSettings: "Настройки…",
+        showPlayingTrack: "Показать текущий трек",
+        focusTrackSearch: "Поиск треков",
+        playTrackNext: "Играть следующим",
+        removeSelectedTracks: "Убрать выбранные треки",
         menuPlayback: "Воспроизведение",
         shuffle: "Перемешивание",
         repeatLabel: "Повтор",
@@ -529,7 +635,10 @@ public struct Strings: Sendable {
         },
         eqBand: { "Полоса \($0) Гц" },
         eqDecibels: { $0.rounded() == 0 ? "0 дБ" : String(format: "%+.0f дБ", $0.rounded()) },
-        trackHelp: { "\($0)\nЩелчок — играть, перетащите мышью — изменить порядок" },
+        trackHelp: { title, singleClick in
+            let playHint = singleClick ? "Один щелчок" : "Двойной щелчок"
+            return "\(title)\n\(playHint) или Enter — играть, перетаскивание — изменить порядок"
+        },
         source: { "Источник: \($0)" },
         moveUp: "Выше",
         moveDown: "Ниже",
@@ -590,6 +699,55 @@ public struct Strings: Sendable {
     )
 
     public static let en = Strings(
+        userEqualizerPresets: .init(language: .en),
+        muteSound: "Mute",
+        unmuteSound: "Unmute",
+        compactPlayer: "Compact Player",
+        expandPlayer: "Expand Player",
+        alwaysOnTop: "Keep on Top",
+        confirmTagWrite: "Write changes to the files?",
+        enableArtworkToInspect: "Enable artwork previews in Settings.",
+        resetSearchSettings: "Reset search and view settings",
+        resetHistorySettings: "Reset history settings",
+        singleClickPlayback: "Play tracks with one click",
+        interfaceLanguage: "Interface language",
+        systemLanguageOption: "System",
+        restoreQueueAtLaunch: "Restore queue and position at launch",
+        restoreQueuePausedHelp: "The track opens paused.",
+        quitWhenPlayerCloses: "Quit when the player window closes",
+        resetGeneralSettings: "Reset general settings",
+        loadEmbeddedArtwork: "Load embedded artwork in the tag editor",
+        confirmMetadataEdits: "Confirm writing tags and artwork",
+        resetMetadataSettings: "Reset metadata settings",
+        checkUpdatesAtLaunch: "Check for updates at launch",
+        updateUnavailableHere: "Update checks are unavailable in this build.",
+        resetUpdateSettings: "Reset update settings",
+        installedVersion: "Installed version",
+        checkUpdatesNow: "Check Now",
+        updateStatusChecking: "Checking for updates…",
+        updateStatusCurrent: "No compatible update is available.",
+        updateStatusDeferred: "Installation deferred.",
+        updateStatusDownloading: "Downloading and verifying the update…",
+        updateStatusWaiting: "The update will install after stopping playback or quitting.",
+        updateStatusFailed: "Could not check for or install the update.",
+        generalSettingsTab: "General",
+        audioSettingsTab: "Audio",
+        librarySettingsTab: "Library",
+        metadataSettingsTab: "Metadata & Artwork",
+        shortcutSettingsTab: "Shortcuts",
+        updateSettingsTab: "Updates",
+        audioProcessingTab: "Audio Processing",
+        systemMediaControls: "System media keys and Control Center",
+        enableGlobalShortcuts: "Global Shortcuts",
+        globalShortcutsHelp: "Assign a shortcut with ⌃, ⌥ or ⌘ to use it while VibeWave runs in the background.",
+        resetShortcutsPrompt: "Reset Shortcuts…",
+        restoreDefaultShortcuts: "Restore Default Shortcuts?",
+        resetShortcuts: "Reset Shortcuts",
+        clearShortcutButton: "Clear",
+        clearShortcutHelp: "Clear shortcut",
+        pressShortcutKeys: "Press Keys…",
+        assignShortcut: "Assign…",
+        audioSettings: .en,
         menuAbout: "About VibeWave",
         menuQuit: "Quit VibeWave",
         menuFile: "File",
@@ -729,6 +887,10 @@ public struct Strings: Sendable {
         menuSelectAll: "Select All",
         settingsTitle: "Settings",
         menuSettings: "Settings…",
+        showPlayingTrack: "Show Current Track",
+        focusTrackSearch: "Find Tracks",
+        playTrackNext: "Play Next",
+        removeSelectedTracks: "Remove Selected Tracks",
         menuPlayback: "Playback",
         shuffle: "Shuffle",
         repeatLabel: "Repeat",
@@ -822,7 +984,10 @@ public struct Strings: Sendable {
         },
         eqBand: { "Band \($0) Hz" },
         eqDecibels: { $0.rounded() == 0 ? "0 dB" : String(format: "%+.0f dB", $0.rounded()) },
-        trackHelp: { "\($0)\nClick to play, drag to reorder" },
+        trackHelp: { title, singleClick in
+            let playHint = singleClick ? "Click" : "Double-click"
+            return "\(title)\n\(playHint) or press Return to play, drag to reorder"
+        },
         source: { "Source: \($0)" },
         moveUp: "Move Up",
         moveDown: "Move Down",
@@ -881,4 +1046,41 @@ public struct Strings: Sendable {
         updateLater: "Later",
         updateVerificationFailed: { "Update \($0) failed verification and was not installed." }
     )
+}
+
+public struct UserEqualizerPresetLabels: Sendable {
+    let language: AppLanguage
+
+    init(language: AppLanguage) { self.language = language }
+
+    private func text(_ russian: String, _ english: String) -> String { language == .ru ? russian : english }
+
+    public var manage: String { text("Управление пресетами", "Manage Presets") }
+    public var collection: String { text("Мои пресеты", "My Presets") }
+    public var apply: String { text("Применить", "Apply") }
+    public var rename: String { text("Переименовать…", "Rename…") }
+    public var exportFile: String { text("Экспорт…", "Export…") }
+    public var importFile: String { text("Импорт…", "Import…") }
+    public var remove: String { text("Удалить", "Delete") }
+    public var saveCurrent: String { text("Сохранить текущие настройки…", "Save Current Settings…") }
+    public var name: String { text("Название пресета", "Preset Name") }
+    public var save: String { text("Сохранить", "Save") }
+    public var cancel: String { text("Отмена", "Cancel") }
+
+    public func confirmRemoval(_ name: String) -> String {
+        text("Удалить пресет «\(name)»?", "Delete the preset “\(name)”?")
+    }
+
+    public func message(_ error: UserEqualizerPresetError) -> String {
+        switch error {
+        case .invalidName: return text("Введите название длиной от 1 до 64 знаков.", "Enter a preset name with 1 to 64 characters.")
+        case .duplicateName: return text("Пресет с таким названием уже есть.", "A preset with this name already exists.")
+        case .invalidValues: return text("В пресете неверные значения полос или предусиления.", "The preset has invalid band gains or preamp.")
+        case .invalidFile: return text("Не удалось прочитать файл пресета VibeWave.", "Couldn’t read the VibeWave preset file.")
+        case .unsupportedVersion: return text("Эта версия файла пресета не поддерживается.", "This preset file version is unsupported.")
+        case .fileTooLarge: return text("Файл пресета слишком большой.", "The preset file is too large.")
+        case .libraryFull: return text("Достигнут предел в 128 пользовательских пресетов.", "The library already has 128 user presets.")
+        case .invalidLibrary: return text("Не удалось открыть сохранённые пресеты. Их данные сохранены.", "Couldn’t open the saved presets. Their data is still stored.")
+        }
+    }
 }

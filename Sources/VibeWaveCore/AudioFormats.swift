@@ -38,8 +38,8 @@ public enum AudioFormat: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    public var readsTags: Bool { writesTags || self == .mpeg4 || self == .ogg }
-    public var writesTags: Bool { self == .mp3 || self == .flac }
+    public var readsTags: Bool { writesTags }
+    public var writesTags: Bool { self == .mp3 || self == .flac || self == .mpeg4 || self == .ogg }
 
     public var contentTypes: [UTType] {
         // Тип Ogg объявлен в Info.plist как импортированный: на части систем он не входит в системный набор.

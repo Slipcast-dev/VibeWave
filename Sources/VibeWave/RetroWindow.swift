@@ -7,7 +7,16 @@ import VibeWaveCore
 final class RetroWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+    static let normalMinimumHeight: CGFloat = 460
+    private static let compactHeight: CGFloat = 68
+    private static let autosaveName = "VibeWaveMainWindow"
+    private static let sidebarStep: CGFloat = 184
+
     private var restoredFrame: NSRect?
+    private var zoomedFrame: NSRect?
+    private var libraryVisible: Bool?
+    private var normalHeight: CGFloat?
+    private lazy var expandedMaximumSize = contentMaxSize
     var togglePlayback: (() -> Void)?
 
     override func keyDown(with event: NSEvent) {
@@ -18,20 +27,90 @@ final class RetroWindow: NSWindow {
     }
 
     override func zoom(_ sender: Any?) {
-        if let previous = restoredFrame {
+        guard normalHeight == nil, let visible = screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return }
+        if let previous = restoredFrame, frame == zoomedFrame {
             restoredFrame = nil
-            setFrame(previous, display: true, animate: true)
-        } else if let visible = screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
+            zoomedFrame = nil
+            setFrame(fitted(previous, in: visible), display: true, animate: true)
+        } else {
+            // Ручное перемещение или изменение размера делает старую рамку восстановления недействительной.
             restoredFrame = frame
+            zoomedFrame = visible
             setFrame(visible, display: true, animate: true)
         }
+    }
+
+    static func minimumWidth(libraryVisible: Bool) -> CGFloat { libraryVisible ? 660 : 480 }
+
+    func restoreSavedFrame(libraryVisible: Bool) {
+        self.libraryVisible = libraryVisible
+        contentMinSize = NSSize(width: Self.minimumWidth(libraryVisible: libraryVisible), height: Self.normalMinimumHeight)
+        if !setFrameUsingName(Self.autosaveName) { center() }
+        if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) { center() }
+        if let visible = screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
+            setFrame(fitted(frame, in: visible), display: false)
+        }
+        setFrameAutosaveName(Self.autosaveName)
+    }
+
+    func updateLayout(libraryVisible: Bool, compact: Bool, floating: Bool) {
+        level = floating ? .floating : .normal
+        let previouslyWide = self.libraryVisible ?? libraryVisible
+        let libraryChanged = previouslyWide != libraryVisible
+        let wasCompact = normalHeight != nil
+        self.libraryVisible = libraryVisible
+        guard libraryChanged || compact != wasCompact else { return }
+
+        var updated = frame
+        let top = updated.maxY
+        if libraryChanged {
+            // Сохраняем ширину области плейлиста, к ней добавляется или вычитается сайдбар.
+            updated.size.width += libraryVisible ? Self.sidebarStep : -Self.sidebarStep
+        }
+
+        if compact && !wasCompact {
+            normalHeight = updated.height
+            saveFrame(usingName: Self.autosaveName)
+            setFrameAutosaveName("")
+            contentMinSize = NSSize(width: Self.minimumWidth(libraryVisible: libraryVisible), height: Self.compactHeight)
+            contentMaxSize = NSSize(width: expandedMaximumSize.width, height: Self.compactHeight)
+            updated.size.height = Self.compactHeight
+        } else if !compact && wasCompact {
+            contentMaxSize = expandedMaximumSize
+            contentMinSize = NSSize(width: Self.minimumWidth(libraryVisible: libraryVisible), height: Self.normalMinimumHeight)
+            updated.size.height = normalHeight ?? Self.normalMinimumHeight
+            normalHeight = nil
+        } else {
+            contentMinSize.width = Self.minimumWidth(libraryVisible: libraryVisible)
+        }
+        updated.origin.y = top - updated.height
+        if let visible = screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
+            updated = fitted(updated, in: visible)
+        }
+        restoredFrame = nil
+        zoomedFrame = nil
+        setFrame(updated, display: true, animate: isVisible)
+        if !compact && wasCompact {
+            saveFrame(usingName: Self.autosaveName)
+            setFrameAutosaveName(Self.autosaveName)
+        }
+    }
+
+    private func fitted(_ requested: NSRect, in visible: NSRect) -> NSRect {
+        var fitted = requested
+        fitted.size.width = min(visible.width, max(contentMinSize.width, fitted.width))
+        fitted.size.height = min(visible.height, max(contentMinSize.height, fitted.height))
+        fitted.origin.x = max(visible.minX, min(fitted.origin.x, visible.maxX - fitted.width))
+        fitted.origin.y = max(visible.minY, min(fitted.origin.y, visible.maxY - fitted.height))
+        return fitted
     }
 }
 
 /// Единственный владелец окна; SwiftUI по-прежнему владеет содержимым экрана.
 final class RetroWindowController: NSWindowController {
     init(model: PlayerModel) {
-        let window = RetroWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 570),
+        let wide = UserDefaults.standard.bool(forKey: "classic.showLibrary")
+        let window = RetroWindow(contentRect: NSRect(x: 0, y: 0, width: wide ? 680 : 480, height: 640),
                                  styleMask: [.borderless, .resizable, .miniaturizable, .closable],
                                  backing: .buffered, defer: false)
         window.togglePlayback = { [weak model] in model?.toggle() }
@@ -40,12 +119,9 @@ final class RetroWindowController: NSWindowController {
         window.hasShadow = true
         window.isOpaque = true
         window.backgroundColor = NSColor.windowBackgroundColor
-        window.contentMinSize = NSSize(width: 480, height: 460)
-        window.contentView = NSHostingView(rootView: ContentView(model: model))
         super.init(window: window)
-        if !window.setFrameUsingName("VibeWaveMainWindow") { window.center() }
-        if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(window.frame) }) { window.center() }
-        window.setFrameAutosaveName("VibeWaveMainWindow")
+        window.restoreSavedFrame(libraryVisible: wide)
+        window.contentView = NSHostingView(rootView: ContentView(model: model))
     }
     required init?(coder: NSCoder) { nil }
 
@@ -112,8 +188,24 @@ final class RetroCaptionView: NSView {
         }
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        center.removeObserver(self)
+        if let window = window {
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                center.addObserver(self, selector: #selector(updateKeyState), name: name, object: window)
+            }
+        }
+        needsDisplay = true
+    }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func updateKeyState() { needsDisplay = true }
+
     override func draw(_ dirtyRect: NSRect) {
-        NSColor(theme.titleBar).setFill()
+        NSColor(window?.isKeyWindow == true ? theme.titleBar : theme.shadow).setFill()
         bounds.fill()
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.boldSystemFont(ofSize: 12), .foregroundColor: NSColor.white
