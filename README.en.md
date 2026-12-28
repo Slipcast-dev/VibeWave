@@ -2,7 +2,7 @@
 
 ![VibeWave — a minimal audio player for macOS](docs/assets/vibewave-banner-en.svg)
 
-[![Version 4.1.0](docs/assets/badges/version.svg)](https://github.com/Slipcast-dev/VibeWave/releases/tag/v4.1.0)
+[![Version 4.2.0](docs/assets/badges/version.svg)](https://github.com/Slipcast-dev/VibeWave/releases/tag/v4.2.0)
 ![macOS 13+](docs/assets/badges/macos.svg)
 ![Apple Silicon + Intel](docs/assets/badges/architecture.svg)
 ![Russian and English](docs/assets/badges/languages.svg)
@@ -14,7 +14,7 @@
 
 A lightweight local audio player for **macOS 13+** for MP3, FLAC, WAV, Wave64, AIFF, AAC, MPEG-4 Audio, CAF, AU, and Ogg (Opus, Vorbis). Windows 95–style interface, 10-band equalizer, Russian and English, auto-update. No accounts and no third-party dependencies; the app connects to GitHub to check for and download updates.
 
-[Download v4.1.0](https://github.com/Slipcast-dev/VibeWave/releases/tag/v4.1.0) · [Full documentation (Russian)](DOCUMENTATION.md) · [Changelog (Russian)](CHANGELOG.md) · [CI](https://github.com/Slipcast-dev/VibeWave/actions)
+[Download v4.2.0](https://github.com/Slipcast-dev/VibeWave/releases/tag/v4.2.0) · [Full documentation (Russian)](DOCUMENTATION.md) · [Changelog (Russian)](CHANGELOG.md) · [CI](https://github.com/Slipcast-dev/VibeWave/actions)
 
 ## Features
 
@@ -49,16 +49,16 @@ Screenshots are rendered with test data, not a real music library.
 
 ![Release info: Apple Silicon and Intel, ad hoc signature](docs/assets/release-banner-en.svg)
 
-**[Release v4.1.0 and downloads](https://github.com/Slipcast-dev/VibeWave/releases/tag/v4.1.0)** are on GitHub. One build runs on **Apple Silicon (M1 and later)** and **Intel** Macs with macOS 13+.
+**[Release v4.2.0 and downloads](https://github.com/Slipcast-dev/VibeWave/releases/tag/v4.2.0)** are on GitHub. One build runs on **Apple Silicon (M1 and later)** and **Intel** Macs with macOS 13+.
 
-- `VibeWave-4.1.0-macos-universal.dmg` — disk image: open it and drag VibeWave to Applications.
-- `VibeWave-4.1.0-macos-universal.pkg` — installer that puts VibeWave in `/Applications`.
-- `VibeWave-4.1.0-macos-universal.zip` — the app in a ZIP archive.
+- `VibeWave-4.2.0-macos-universal.dmg` — disk image: open it and drag VibeWave to Applications.
+- `VibeWave-4.2.0-macos-universal.pkg` — installer that puts VibeWave in `/Applications`.
+- `VibeWave-4.2.0-macos-universal.zip` — the app in a ZIP archive.
 - `SHA256SUMS.txt` — checksums. Verify in the download folder: `shasum -a 256 -c SHA256SUMS.txt`.
 
 The app has a local **ad hoc** signature and is not notarized by Apple. On first launch macOS shows a warning: allow it in System Settings → Privacy & Security. Do not turn off macOS protection entirely.
 
-**Install 4.1.0 manually.** This release ships without a signed auto-update manifest.
+**Install 4.2.0 manually.** This release switches VibeWave to a new signing key. After installing it in Applications, VibeWave can detect later releases whose update manifests are signed with the new key.
 
 ## Auto-update
 

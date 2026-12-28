@@ -26,8 +26,7 @@ final class Updater: ObservableObject {
         /// Настройки из Info.plist запущенного приложения. nil — обновление невозможно:
         /// запуск не из .app, нет ключа, приложение открыто из образа диска или из карантинной копии
         /// (App Translocation) либо лежит на томе только для чтения.
-        static func fromMainBundle() -> Configuration? {
-            let bundle = Bundle.main
+        static func fromBundle(_ bundle: Bundle = .main) -> Configuration? {
             guard bundle.bundleURL.pathExtension == "app",
                   let feed = (bundle.object(forInfoDictionaryKey: "VWUpdateFeedURL") as? String).flatMap(URL.init(string:)),
                   feed.scheme?.lowercased() == "https", !(feed.host?.isEmpty ?? true),
@@ -46,14 +45,17 @@ final class Updater: ObservableObject {
     private let model: PlayerModel
     private let configuration: Configuration
     private let session: URLSession
+    private let confirmUpdate: ((UpdateManifest) -> Bool)?
     /// Проверенное новое приложение, ожидающее установки, и SHA-256 его исполняемого файла.
     private var prepared: (app: URL, digest: String)?
     private var installing = false
     private var idleObserver: AnyCancellable?
 
-    init(model: PlayerModel, configuration: Configuration, session: URLSession? = nil) {
+    init(model: PlayerModel, configuration: Configuration, session: URLSession? = nil,
+         confirmUpdate: ((UpdateManifest) -> Bool)? = nil) {
         self.model = model
         self.configuration = configuration
+        self.confirmUpdate = confirmUpdate
         let settings = URLSessionConfiguration.ephemeral
         settings.timeoutIntervalForRequest = 20
         settings.timeoutIntervalForResource = 15 * 60
@@ -102,7 +104,7 @@ final class Updater: ObservableObject {
                 status = .noCompatibleUpdate
                 return
             }
-            guard ask(manifest) else { status = .deferred; return }
+            guard confirmUpdate?(manifest) ?? ask(manifest) else { status = .deferred; return }
             status = .downloading
             do {
                 prepared = try await download(manifest)

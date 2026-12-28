@@ -44,7 +44,7 @@ final class VibeWaveAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVali
                 if enabled { self?.mediaControls.start() } else { self?.mediaControls.stop() }
             }
         // Автообновление работает только у собранного приложения с ключом проверки в Info.plist.
-        if let configuration = Updater.Configuration.fromMainBundle() {
+        if let configuration = Updater.Configuration.fromBundle() {
             updater = Updater(model: model, configuration: configuration)
             updater?.checkOnLaunch { [weak preferences] in preferences?.automaticUpdates == true }
         }

@@ -66,6 +66,7 @@ struct RegressionChecks {
         try checkAudioProcessing(in: support, fixtures: fixtures)
         try checkPlaybackSession(in: support, fixtures: fixtures)
         checkApplicationSettings(in: support)
+        try checkUpdateKeyRotation(in: support)
         try checkGlobalShortcuts()
         let audioURLs = [fixtures.appendingPathComponent("silence.flac"), fixtures.appendingPathComponent("silence.mp3")]
         for url in audioURLs {
@@ -1067,7 +1068,7 @@ struct RegressionChecks {
     static func checkUpdateInstallation(in root: URL) throws {
         let manager = FileManager.default
         try manager.createDirectory(at: root, withIntermediateDirectories: true)
-        precondition(Updater.Configuration.fromMainBundle() == nil, "Вне .app автообновление выключено")
+        precondition(Updater.Configuration.fromBundle() == nil, "Вне .app автообновление выключено")
         func makeApp(version: String, identifier: String = "local.vibewave.player", in folder: URL) throws -> URL {
             let app = folder.appendingPathComponent("VibeWave.app", isDirectory: true)
             try manager.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
