@@ -79,13 +79,13 @@ open dist/VibeWave.app
 
 Скрипт собирает **универсальное** приложение: срезы `arm64` (Apple Silicon) и `x86_64` (Intel) объединяются в одном `dist/VibeWave.app`. Он сам выбирает SwiftPM или прямой компилятор, создаёт иконку и проверяет ad hoc подпись. Для быстрой отладки только под текущий Mac: `VIBEWAVE_ARCHS="$(uname -m)" zsh scripts/build-app.sh`.
 
-Установщики из готовой сборки:
+Упаковка 4.2.0 для ручной установки:
 
 ```sh
-zsh scripts/package-release.sh
+VIBEWAVE_UPDATE_KEY=/dev/null zsh scripts/package-release.sh
 ```
 
-DMG, PKG, ZIP, `SHA256SUMS.txt` и подписанный `update.json` появляются в `.release/v<версия>-universal/`. Для `update.json` нужен ключ подписи обновлений в Связке ключей или в `~/.config/vibewave/update-signing-key` (не хранится в репозитории, см. DOCUMENTATION.md, раздел о ключе подписи). Для установки без предупреждений Gatekeeper нужны Developer ID и нотариализация Apple. Локальная версия работает без App Sandbox; системная защита macOS не отключается.
+DMG, PKG, ZIP и `SHA256SUMS.txt` сохраняются в `.release/v<версия>-universal/`. Следующие выпуски с автообновлением требуют `VIBEWAVE_REQUIRE_UPDATE_SIGNATURE=1` и ключа, которому доверяет 4.2.0. Инструкция по выбору ключа и публикации находится в [руководстве по упаковке](DOCUMENTATION.md#повторяемая-упаковка-github-релиза). Установка без предупреждений Gatekeeper требует Developer ID и нотариализации Apple.
 
 ## Управление
 

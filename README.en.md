@@ -79,13 +79,13 @@ open dist/VibeWave.app
 
 The script builds a **universal** app: the `arm64` (Apple Silicon) and `x86_64` (Intel) slices are combined in one `dist/VibeWave.app`. It picks SwiftPM or the plain compiler, generates the icon and verifies the ad hoc signature. For a quick build for the current Mac only: `VIBEWAVE_ARCHS="$(uname -m)" zsh scripts/build-app.sh`.
 
-Installers from the finished build:
+Packaging 4.2.0 for manual installation:
 
 ```sh
-zsh scripts/package-release.sh
+VIBEWAVE_UPDATE_KEY=/dev/null zsh scripts/package-release.sh
 ```
 
-The DMG, PKG, ZIP, `SHA256SUMS.txt` and a signed `update.json` appear in `.release/v<version>-universal/`. `update.json` needs the update signing key `~/.config/vibewave/update-signing-key`, which is never stored in the repository. Installing without Gatekeeper warnings requires a Developer ID and Apple notarization. The local build runs without App Sandbox; macOS system protection stays on.
+The DMG, PKG, ZIP and `SHA256SUMS.txt` are written to `.release/v<version>-universal/`. Future automatic updates require `VIBEWAVE_REQUIRE_UPDATE_SIGNATURE=1` and the key trusted by 4.2.0. See the [release packaging guide](DOCUMENTATION.md#повторяемая-упаковка-github-релиза) for signing and publication. Developer ID and Apple notarization are required for installation without Gatekeeper warnings.
 
 ## Usage
 

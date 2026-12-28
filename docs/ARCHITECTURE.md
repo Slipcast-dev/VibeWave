@@ -187,7 +187,7 @@ Sources/VibeWave/
 - Момент установки: при `model.current == nil` сразу; иначе подписка на `model.$current` ждёт остановки; `applicationWillTerminate` ставит подготовленное обновление без перезапуска.
 - `UpdateInstaller.prepare`: подпись описания и архива, ограничение размера, SHA-256 → изоляция проверенного архива (`0700`) → `ditto -x -k` → идентификатор и версия в `Info.plist` → `codesign --verify --strict`.
 - `UpdateInstaller.launchInstaller`: передаёт сценарий через `sh -c` (без записи файла во временную папку) с фиксированным `PATH`, ждёт завершения процесса VibeWave, при работе от `root` сначала переводит `.vibewave-incoming` в `root:admin` (`go-w`), затем повторно проверяет подпись кода и SHA-256 исполняемого файла, и только после этого заменяет приложение переименованием с откатом при ошибке. Без прав на запись шаг `swap` выполняется через `osascript … with administrator privileges`.
-- Выпуск: `package-release.sh` собирает `scripts/tools/UpdateSigner.swift` вместе с ядром, проверяет, что ключ соответствует `VWUpdatePublicKey` в собранном приложении, и пишет `update.json`.
+- Выпуск: `package-release.sh` собирает `scripts/tools/UpdateSigner.swift` вместе с ядром, проверяет, что ключ соответствует `VWUpdatePublicKey` в собранном приложении, и создаёт подписанный `update.json` для выпусков с автообновлением. Переходная 4.2.0 устанавливается вручную. Ответ HTTP 404 от ленты манифеста означает отсутствие совместимого обновления.
 
 ### Drag and drop
 
